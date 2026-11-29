@@ -689,12 +689,14 @@ function (odernn::ODERNN)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps,
         return last(sol.u)
     end
 
+    # The outputs are collected in a vector rather than a growing tuple, so that the
+    # state of the fold keeps one type and Zygote can store it across steps.
     (out, carry), st_cell = odernn.cell(first(xs), ps.cell, st.cell)
-    init = (carry, st_cell, (out,))
+    init = (carry, st_cell, [out])
     _, st_cell, outputs = foldl(2:length(xs); init) do (carry, st_cell, outputs), i
         carry = (evolve(first(carry), i), Base.tail(carry)...)
         (out, carry), st_cell = odernn.cell((xs[i], carry), ps.cell, st_cell)
-        return (carry, st_cell, (outputs..., out))
+        return (carry, st_cell, vcat(outputs, [out]))
     end
 
     new_st = (; model = model.st, cell = st_cell)
