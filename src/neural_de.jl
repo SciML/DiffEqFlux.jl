@@ -987,14 +987,14 @@ reconstruct_parameter_tree(::Nothing, ::AbstractVector) = nothing
 
     # Scalar leaf case: a base scalar parameter becomes an m-vector of coefficients.
     if ndims(alpha) == 1
-        return LinearAlgebra.dot(alpha, psi)
+        return transpose(alpha) * psi
     end
 
     # Fast path for ordinary dense/strided arrays.
     if alpha isa StridedArray
         m = length(psi)
         flat = reshape(alpha, m, :)
-        return reshape(flat' * psi, Base.tail(size(alpha)))
+        return reshape(transpose(flat) * psi, Base.tail(size(alpha)))
     end
 
     # Generic fallback for array types without a convenient strided contraction.
