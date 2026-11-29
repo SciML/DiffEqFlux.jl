@@ -11,8 +11,10 @@ run_tests(;
             return @safetestset "Multiple Shooting" include("BasicNeuralDE/multiple_shoot_tests.jl")
         end,
         "AdvancedNeuralDE" => function ()
-            @safetestset "CNF" include("AdvancedNeuralDE/cnf_tests.jl")
             return @safetestset "Second Order ODE" include("AdvancedNeuralDE/second_order_ode_tests.jl")
+        end,
+        "CNF" => function ()
+            return @safetestset "CNF" include("AdvancedNeuralDE/cnf_tests.jl")
         end,
         "Newton" => function ()
             return @safetestset "Newton Neural ODE" include("Newton/newton_neural_ode_tests.jl")
@@ -20,6 +22,9 @@ run_tests(;
         "Layers" => function ()
             @safetestset "Collocation" include("Layers/collocation_tests.jl")
             return @safetestset "Stiff Nested AD" include("Layers/stiff_nested_ad_tests.jl")
+        end,
+        "PublicInterface" => function ()
+            return @safetestset "Public interfaces" include("public_interface.jl")
         end,
         "CUDA" => (;
             env = joinpath(@__DIR__, "CUDA"),
@@ -29,5 +34,5 @@ run_tests(;
     qa = function ()
         return @safetestset "QA" include("QA/qa_tests.jl")
     end,
-    all = ["BasicNeuralDE", "AdvancedNeuralDE", "Newton", "Layers"],
+    all = ["BasicNeuralDE", "AdvancedNeuralDE", "Newton", "Layers", "PublicInterface"],
 )
