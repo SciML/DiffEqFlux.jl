@@ -1,4 +1,7 @@
 using SciMLTesting, DiffEqFlux, Test
+import OrdinaryDiffEqTsit5
+
+@test Base.get_extension(DiffEqFlux, :DiffEqFluxOrdinaryDiffEqTsit5Ext) !== nothing
 
 # The dependency-owned names DiffEqFlux deliberately reexports, so that
 # `using DiffEqFlux` is enough to build a neural differential equation end to end:
@@ -48,6 +51,10 @@ run_qa(
                 :_logpdf,
                 :_rand!,
             ),
+        ),
+        # These hooks are shared with the package's own Tsit5 extension.
+        all_explicit_imports_are_public = (;
+            ignore = (:check_regularization_algorithm, :error_estimate_regularization),
         ),
     ),
 )

@@ -90,11 +90,12 @@ derivatives of the loss backwards in time.
   - `regularize`: Use `nothing` for the ordinary layer, `:none` to expose a zero
     penalty, or `:unbiased` and `:biased` for local error regularization. Training with
     either sampling mode requires adaptive `Tsit5()` and a Lux RHS with an empty
-    state tree whose value depends only on its inputs and parameters. The unbiased
-    mode samples uniformly over the time interval the solver traversed, including
-    when a callback terminates the solve early. The biased mode samples uniformly
-    among accepted-step starts. Both modes return a zero penalty in `Lux.testmode`
-    or when a callback terminates the solve before any step is accepted.
+    state tree whose value depends only on its inputs and parameters. The ODE state
+    must be unitless. The unbiased mode samples uniformly over the time interval
+    the solver traversed, including when a callback terminates the solve early. The
+    biased mode samples uniformly among accepted-step starts. Both modes return
+    a zero penalty in `Lux.testmode` or when a callback terminates the solve before
+    any step is accepted.
   - `kwargs`: Additional arguments splatted to the ODE solver. See the
     [Common Solver Arguments](https://docs.sciml.ai/DiffEqDocs/stable/basics/common_solver_opts/)
     documentation for more details.

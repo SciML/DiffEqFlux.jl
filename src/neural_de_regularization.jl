@@ -219,8 +219,12 @@ function (n::RegularizedNeuralODE{R, T})(x, p, st) where {R, T}
             throw(ArgumentError("NeuralODE local regularization requires adaptive=true."))
         check_regularization_algorithm(get(n.args, 1, nothing))
         check_stateless_rhs(st.model)
-        first(n.tspan) == last(n.tspan) &&
-            throw(ArgumentError("NeuralODE local regularization requires a nonzero time span."))
+        # For unit-bearing numbers, only oneunit retains the units.
+        state_type = eltype(get(n.kwargs, :u0, x))
+        if isconcretetype(state_type) && state_type <: Number &&
+                typeof(oneunit(state_type)) !== typeof(one(state_type))
+            throw(ArgumentError("NeuralODE local regularization does not support unit-bearing states."))
+        end
     end
     function model(input, p)
         y, state = LuxCore.apply(n.model, input, p, st.model)
@@ -245,7 +249,12 @@ function (n::RegularizedNeuralODE{R, T})(x, p, st) where {R, T}
     else
         solve_regularized_trajectory(n, x, p, model, solve_kwargs, Val(T))
     end
-    nf, succeeded = CRC.@ignore_derivatives (sol.stats.nf, SciMLBase.successful_retcode(sol))
+    nf, succeeded = CRC.@ignore_derivatives begin
+        # SciML resolves callable spans before it initializes the forward observer.
+        t0, tf = sol.prob.tspan
+        t0 == tf && throw(ArgumentError("NeuralODE local regularization requires a nonzero time span."))
+        sol.stats.nf, SciMLBase.successful_retcode(sol)
+    end
     if !succeeded
         return sol, (; st.model, nfe = nf, reg_val = oftype(st.reg_val, NaN), rng, st.training)
     end
