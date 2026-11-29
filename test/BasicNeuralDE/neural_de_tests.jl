@@ -273,6 +273,7 @@ end
             output, st2 = odernn((x, ts), ps, st)
 
             if return_seq
+                @test output isa Tuple
                 @test length(output) == seq_len
                 @test all(o -> size(o) == (hidden_dim, batch_size), output)
             else
@@ -311,7 +312,9 @@ end
             ps = ComponentArray(ps)
             ps.model .= 0
             rnn = Recurrence(cell; return_sequence = true)
-            @test all(splat(≈), zip(first(odernn((x, ts), ps, st)), first(rnn(x, ps.cell, st.cell))))
+            out, ref = first(odernn((x, ts), ps, st)), first(rnn(x, ps.cell, st.cell))
+            @test length(out) == length(ref) == seq_len
+            @test all(splat(≈), zip(out, ref))
         end
     end
 
@@ -320,5 +323,22 @@ end
         ps, st = Lux.setup(rng, odernn)
         x = randn(rng, Float32, input_dim, seq_len, batch_size)
         @test_throws ArgumentError odernn((x, zeros(Float32, seq_len - 1)), ps, st)
+    end
+
+    @testset "incomplete solves throw" begin
+        x = randn(rng, Float32, input_dim, seq_len, batch_size)
+        ts = collect(Float32, range(0, 1, length = seq_len))
+        stop = DiscreteCallback((u, t, integrator) -> true, terminate!)
+        # Each interval needs several fixed steps, so both solves stop early.
+        @testset "$name" for (name, kw) in (
+                ("maxiters", (; maxiters = 1)), ("callback", (; callback = stop)),
+            )
+            odernn = ODERNN(
+                Chain(Dense(hidden_dim => hidden_dim)), RNNCell(input_dim => hidden_dim),
+                Tsit5(); dt = 0.01f0, adaptive = false, kw...
+            )
+            ps, st = Lux.setup(rng, odernn)
+            @test_throws ErrorException odernn((x, ts), ps, st)
+        end
     end
 end

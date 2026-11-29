@@ -597,11 +597,12 @@ Arguments:
     processes inputs at each time step.
   - `args`: Additional positional arguments passed to the ODE solver.
   - `ordering`: The time series data batch ordering. Defaults to `BatchLastIndex()`.
-  - `return_sequence`: If `true`, returns outputs at all time steps. If `false`, returns
-    only the final output. Defaults to `false`.
+  - `return_sequence`: If `true`, returns a `Tuple` of the outputs at all time steps. If
+    `false`, returns only the final output. Defaults to `false`.
   - `sensealg`: The choice of differentiation algorithm used in the backpropagation.
     Defaults to `InterpolatingAdjoint(; autojacvec = ZygoteVJP())`.
-  - `kwargs`: Additional keyword arguments splatted to the ODE solver.
+  - `kwargs`: Additional keyword arguments splatted to the ODE solver. Each solve between
+    two time points must reach its end point, otherwise an error is thrown.
 
 The forward pass takes a tuple `(x, ts)` where:
   - `x`: Input array of shape `(input_dim, seq_len, batch)` with `BatchLastIndex()` ordering
@@ -677,15 +678,18 @@ function (odernn::ODERNN)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps,
     dudt(u, p, t) = model(u, p)
     ff = ODEFunction{false}(dudt; tgrad = basic_tgrad)
 
-    # Evolve the hidden state left by the cell at ts[i - 1] up to ts[i].
+    # Evolve the hidden state left by the cell at observation i - 1 up to observation i.
+    t0 = firstindex(ts)
     function evolve(h, i)
-        prob = ODEProblem{false}(ff, h, (ts[i - 1], ts[i]), ps.model)
+        tspan = (ts[t0 + i - 2], ts[t0 + i - 1])
+        prob = ODEProblem{false}(ff, h, tspan, ps.model)
         sol = solve(
             prob, odernn.args...;
             sensealg = InterpolatingAdjoint(; autojacvec = ZygoteVJP()),
             odernn.kwargs...,
             saveat = (), save_everystep = false, save_start = false, save_end = true
         )
+        CRC.@ignore_derivatives __check_odernn_solve(sol, tspan)
         return last(sol.u)
     end
 
@@ -702,10 +706,23 @@ function (odernn::ODERNN)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps,
     new_st = (; model = model.st, cell = st_cell)
 
     if known(odernn.return_sequence)
-        return outputs, new_st
+        return Tuple(outputs), new_st
     else
         return last(outputs), new_st
     end
+end
+
+function __check_odernn_solve(sol, tspan)
+    if !SciMLBase.successful_retcode(sol) || isempty(sol.t) || last(sol.t) != last(tspan)
+        reached = isempty(sol.t) ? "no saved point" : "t = $(last(sol.t))"
+        throw(
+            ErrorException(
+                "ODERNN: the solve on $tspan stopped at $reached with retcode " *
+                    "$(sol.retcode)."
+            )
+        )
+    end
+    return nothing
 end
 
 """
