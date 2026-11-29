@@ -10,7 +10,6 @@ const TSPAN = (0.0, 0.5)
 const TOLERANCES = (; abstol = 0.01, reltol = 0.0)
 
 linear_rhs(u, p, t) = only(p) .* u
-linear_model((u, t), p) = linear_rhs(u, p, t)
 
 function probe(p, u = X, tspan = TSPAN; kwargs...)
     return init(ODEProblem(linear_rhs, u, tspan, p), Tsit5(); kwargs...)
@@ -35,7 +34,7 @@ end
 @testset "NeuralODE local regularization" begin
     @testset "Public mode $mode" for mode in (:none, :unbiased, :biased)
         n = NeuralODE(
-            LinearTimeModel(), TSPAN, Tsit5(); regularize = mode, dt = 0.5,
+            LinearTimeModel(), TSPAN, Tsit5(); regularize = mode, time_conditioned = true, dt = 0.5,
             saveat = [last(TSPAN)], TOLERANCES...
         )
         st = Lux.initialstates(Xoshiro(123), n)
@@ -46,13 +45,18 @@ end
             @test iszero(out.reg_val)
             @test out.nfe == sol.stats.nf
         else
-            t, u = mode === :biased ? (first(TSPAN), X) : (first(sol.t), first(sol.u))
+            t, u = if mode === :biased
+                first(TSPAN), X
+            else
+                t = rand(copy(st.rng), Float64) * last(TSPAN)
+                dense = solve(ODEProblem(linear_rhs, X, TSPAN, P), Tsit5(); dt = 0.5, TOLERANCES...)
+                t, dense(t)
+            end
             reference = probe(P, u, (t, last(TSPAN)); dt = 0.5, TOLERANCES...)
-            nf_before = reference.stats.nf
             expected, accepted_dt = solver_penalty(reference)
             @test isfinite(out.reg_val)
             @test out.reg_val ≈ expected rtol = 1.0e-9
-            @test out.nfe == sol.stats.nf + reference.stats.nf - nf_before
+            @test out.nfe == sol.stats.nf + reference.stats.nf
             penalty(p) = last(n(X, p, st)).reg_val
             derivative = only(only(Zygote.gradient(penalty, P)))
             finite_difference = centered_penalty_difference(P, u, t, accepted_dt; TOLERANCES...)
@@ -81,7 +85,7 @@ end
             integrator = Zygote.ignore() do
                 probe(p, X, tspan; dt = proposed_dt, options...)
             end
-            return first(DiffEqFlux.error_estimate_regularization(integrator, linear_model, p))
+            return first(DiffEqFlux.error_estimate_regularization(integrator, p))
         end
 
         # The smaller accepted step needs a larger perturbation to resolve its residual.
@@ -94,7 +98,7 @@ end
 
     @testset "Biased observer during Zygote pullback" begin
         n = NeuralODE(
-            LinearTimeModel(), TSPAN, Tsit5(); regularize = :biased, dt = 0.1,
+            LinearTimeModel(), TSPAN, Tsit5(); regularize = :biased, time_conditioned = true, dt = 0.1,
             saveat = [last(TSPAN)], reltol = 1.0e-8, abstol = 1.0e-10
         )
         st = Lux.initialstates(Xoshiro(123), n)

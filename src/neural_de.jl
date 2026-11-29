@@ -66,7 +66,8 @@ basic_tgrad(u, p, t) = zero(u)
 basic_dde_tgrad(u, h, p, t) = zero(u)
 
 """
-    NeuralODE(model, tspan, alg = nothing, args...; kwargs...)
+    NeuralODE(model, tspan, alg = nothing, args...;
+        regularize = nothing, time_conditioned = false, kwargs...)
 
 Constructs a continuous-time recurrent neural network, also known as a neural
 ordinary differential equation (neural ODE), with a fast gradient calculation
@@ -85,6 +86,13 @@ derivatives of the loss backwards in time.
     Defaults to an adjoint method. See
     the [Local Sensitivity Analysis](https://docs.sciml.ai/SciMLSensitivity/stable/)
     documentation for more details.
+  - `time_conditioned`: Pass `(u, t)` to the model when `true`. The default passes `u`.
+  - `regularize`: Use `nothing` for the ordinary layer, `:none` to expose a zero
+    penalty, or `:unbiased` and `:biased` for local error regularization. Training with
+    either sampling mode requires adaptive `Tsit5()` and a Lux RHS with an empty
+    state tree whose value depends only on its inputs and parameters. The unbiased
+    mode samples uniformly in time. The biased mode samples uniformly among
+    accepted-step starts. In `Lux.testmode` both modes return a zero penalty.
   - `kwargs`: Additional arguments splatted to the ODE solver. See the
     [Common Solver Arguments](https://docs.sciml.ai/DiffEqDocs/stable/basics/common_solver_opts/)
     documentation for more details.
@@ -100,6 +108,14 @@ derivatives of the loss backwards in time.
 
 A [`NeuralDELayer`](@ref). Calling the layer as `node(x, ps, st)` returns
 `(sol, new_state)`, where `sol` is the SciML ODE solution.
+
+With an explicit regularization mode, the state contains the model state
+`model`, the function evaluation count `nfe`, the local penalty `reg_val`,
+the sampling `rng`, and the `training` flag. In training, `nfe` includes the
+forward solve and the local probe, including initialization. Add `reg_val` to the training loss
+with the desired weight. Its Zygote derivative holds the sampled state, time,
+and accepted local step size fixed and differentiates with respect to the model
+parameters.
 
 # Examples
 
@@ -117,7 +133,7 @@ sol, st = node(Float32[1, 0], ps, st)
 
 [1] Pontryagin, Lev Semenovich. Mathematical theory of optimal processes. CRC press, 1987.
 """
-@concrete struct NeuralODE <: NeuralDELayer
+@concrete struct NeuralODE{TimeConditioned} <: NeuralDELayer
     model <: AbstractLuxLayer
     tspan
     args
@@ -127,28 +143,40 @@ end
 function NeuralODE(
         model, tspan, args...;
         regularize = nothing,
+        time_conditioned::Bool = false,
         kwargs...
     )
     !(model isa AbstractLuxLayer) && (model = FromFluxAdaptor()(model))
-    regularize === nothing && return NeuralODE(model, tspan, args, kwargs)
-    return regularized_neuralode(model, tspan, regularize, args, values(kwargs))
+    regularize === nothing && return NeuralODE{time_conditioned}(model, tspan, args, kwargs)
+    return regularized_neuralode(model, tspan, regularize, time_conditioned, args, values(kwargs))
 end
 
-function (n::NeuralODE)(x, p, st)
-    model = StatefulLuxLayer{fixed_state_type(n.model)}(n.model, nothing, st)
+NeuralODE(model::AbstractLuxLayer, tspan, args::Tuple, kwargs::Union{NamedTuple, Base.Pairs}) =
+    NeuralODE{false}(model, tspan, args, kwargs)
 
-    dudt(u, p, t) = model(u, p)
-    ff = ODEFunction{false}(dudt; tgrad = basic_tgrad)
-    prob = ODEProblem{false}(ff, x, n.tspan, p)
+neuralode_input(::Val{false}, u, t) = u
+neuralode_input(::Val{true}, u, t) = (u, t)
 
-    return (
-        solve(
-            prob, n.args...;
-            sensealg = InterpolatingAdjoint(; autojacvec = ZygoteVJP()), n.kwargs...
-        ),
-        model.st,
+function neuralode_function(model, time_conditioned::Val{T}) where {T}
+    dudt(u, p, t) = model(neuralode_input(time_conditioned, u, t), p)
+    return T ? ODEFunction{false}(dudt) : ODEFunction{false}(dudt; tgrad = basic_tgrad)
+end
+
+function solve_neuralode_rhs(n, x, p, model, kwargs, time_conditioned)
+    prob = ODEProblem{false}(neuralode_function(model, time_conditioned), x, n.tspan, p)
+    return solve(
+        prob, n.args...;
+        sensealg = InterpolatingAdjoint(; autojacvec = ZygoteVJP()), kwargs...
     )
 end
+
+function solve_neuralode(n, x, p, st, time_conditioned)
+    model = StatefulLuxLayer{fixed_state_type(n.model)}(n.model, nothing, st)
+    sol = solve_neuralode_rhs(n, x, p, model, n.kwargs, time_conditioned)
+    return sol, model.st
+end
+
+(n::NeuralODE{T})(x, p, st) where {T} = solve_neuralode(n, x, p, st, Val(T))
 
 """
     NeuralDSDE(drift, diffusion, tspan, alg = nothing, args...; sensealg = TrackerAdjoint(),
