@@ -1,3 +1,14 @@
 [default.extend-words]
 Teh = "Teh"
 nin = "nin"
+# Additional SciML terms
+setp = "setp"
+getp = "getp"
+indexin = "indexin"
+ists = "ists"
+ispcs = "ispcs"
+eqs = "eqs"
+rhs = "rhs"
+MTK = "MTK"
+# StochasticDiffEq.jl solver name (LambaEM, LambaEulerHeun)
+Lamba = "Lamba"
