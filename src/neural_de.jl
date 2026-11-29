@@ -116,9 +116,15 @@ With an explicit regularization mode, the state contains the model state
 the sampling `rng`, and the `training` flag. In training, `nfe` includes the
 forward solve and the local probe, including initialization. Add `reg_val` to
 the training loss with the desired weight. Its Zygote derivative holds the
-sampled state, time, and accepted local step size fixed and differentiates with
-respect to the model parameters. The penalty remains differentiable when
-trajectory saving is entirely disabled.
+sampled state, time, accepted Tsit5 stage size, and elapsed step time fixed.
+In the sampling modes, a penalty-only Zygote loss supports native `NamedTuple`
+parameters from `Lux.setup` and works with trajectory saving disabled. When the
+loss also differentiates the trajectory, use `ComponentArray` parameters with
+the default adjoint, or a compatible `sensealg` such as
+`GaussAdjoint(; autojacvec = ZygoteVJP())` for `NamedTuple` parameters.
+An unsuccessful forward solve in training returns its solution and retcode with
+`reg_val = NaN` and skips the local probe. Intentional callback termination is
+treated as a successful solve over the completed interval.
 
 # Examples
 

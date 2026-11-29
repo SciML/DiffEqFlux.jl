@@ -56,10 +56,10 @@ function _tsit5_error_estimate_regularization(
     )
     scalar_norm(u) = component_norm(internalnorm, u, t)
     residuals = @. utilde / (abstol + max(scalar_norm(uprev), scalar_norm(unew)) * reltol)
-    return replay_norm(internalnorm, residuals, t) * abs(dt)
+    return replay_norm(internalnorm, residuals, t)
 end
 
-function error_estimate_regularization(integrator::DEIntegrator{Alg}, p) where {Alg <: Tsit5}
+function error_estimate_regularization(integrator::DEIntegrator{Alg}, p, stage_dt) where {Alg <: Tsit5}
     integrator.opts.adaptive ||
         throw(ArgumentError("NeuralODE local regularization requires adaptive=true."))
     accepted_before = integrator.stats.naccept
@@ -74,15 +74,17 @@ function CRC.rrule(
         config::CRC.RuleConfig{>:CRC.HasReverseMode},
         ::typeof(error_estimate_regularization),
         integrator::DEIntegrator{Alg},
-        p
+        p,
+        stage_dt
     ) where {Alg <: Tsit5}
     uprev = copy(integrator.u)
     t = integrator.t
     (; abstol, reltol, internalnorm) = integrator.opts
     rhs = integrator.f
-    y = error_estimate_regularization(integrator, p)
-    # The local derivative holds the sampled state and the accepted step fixed.
-    dt = integrator.t - integrator.tprev
+    y = error_estimate_regularization(integrator, p, stage_dt)
+    dt = stage_dt[]
+    # The penalty weights the replayed error estimate by the solver's elapsed time.
+    elapsed = abs(integrator.t - integrator.tprev)
 
     function error_estimate_regularization_pullback(Delta)
         _, back = CRC.rrule_via_ad(
@@ -92,9 +94,9 @@ function CRC.rrule(
             ),
             p,
         )
-        d = back(first(Delta))
+        d = back(elapsed * first(Delta))
         dp = d[2]
-        return CRC.NoTangent(), CRC.NoTangent(), dp
+        return CRC.NoTangent(), CRC.NoTangent(), dp, CRC.NoTangent()
     end
     return y, error_estimate_regularization_pullback
 end

@@ -133,8 +133,23 @@ function (observer::UnbiasedSample)(integrator)
     return nothing
 end
 
+function init_regularization_probe(prob, args; kwargs...)
+    integrator_ref = Ref{SciMLBase.DEIntegrator}()
+    stage_dt = Ref{Number}()
+    isoutofdomain = get(kwargs, :isoutofdomain, Returns(false))
+    function record_trial_size(u, p, t)
+        # The domain check runs after the stages, before the solver can restore its proposal.
+        # Each retry overwrites this value, leaving the accepted trial's stage size.
+        stage_dt[] = integrator_ref[].dt
+        return isoutofdomain(u, p, t)
+    end
+    integrator = SciMLBase.init(prob, args...; kwargs..., isoutofdomain = record_trial_size)
+    integrator_ref[] = integrator
+    return integrator, stage_dt
+end
+
 function local_regularization_from_state(n, model, p, tspan, ureg, time_conditioned)
-    integrator = CRC.@ignore_derivatives begin
+    integrator, stage_dt = CRC.@ignore_derivatives begin
         # The probe starts at a private sample and needs only solver step options.
         kws = NamedTuple(
             filter(pairs(n.kwargs)) do (key, _)
@@ -146,12 +161,42 @@ function local_regularization_from_state(n, model, p, tspan, ureg, time_conditio
             end
         )
         prob = ODEProblem{false}(neuralode_function(model, time_conditioned), ureg, tspan, p)
-        SciMLBase.init(
-            prob, n.args...; kws..., save_on = false, dense = false,
+        init_regularization_probe(
+            prob, n.args; kws..., save_on = false, dense = false,
             advance_to_tstop = false, stop_at_next_tstop = false
         )
     end
-    return error_estimate_regularization(integrator, p)
+    return error_estimate_regularization(integrator, p, stage_dt)
+end
+
+function solve_regularized_trajectory(n, x, p, model, kwargs, time_conditioned)
+    return solve_neuralode_rhs(n, x, p, model, kwargs, time_conditioned)
+end
+
+function CRC.rrule(
+        config::CRC.RuleConfig{>:CRC.HasReverseMode}, ::typeof(solve_regularized_trajectory),
+        n, x, p::NamedTuple, model, kwargs, time_conditioned
+    )
+    sensealg = get(kwargs, :sensealg, nothing)
+    if sensealg !== nothing && SciMLSensitivity.supports_functor_params(sensealg)
+        return CRC.rrule_via_ad(
+            config, solve_neuralode_rhs, n, x, p, model, kwargs, time_conditioned
+        )
+    end
+
+    # A penalty-only loss uses the sample as a constant and does not need the trajectory adjoint.
+    sol = solve_regularized_trajectory(n, x, p, model, kwargs, time_conditioned)
+    function trajectory_pullback(Δ)
+        CRC.unthunk(Δ) isa CRC.AbstractZero || throw(
+            ArgumentError(
+                "Differentiating the NeuralODE trajectory with NamedTuple parameters requires " *
+                    "ComponentArray parameters or a compatible sensealg, such as " *
+                    "GaussAdjoint(; autojacvec = ZygoteVJP())."
+            )
+        )
+        return ntuple(_ -> CRC.NoTangent(), 7)
+    end
+    return sol, trajectory_pullback
 end
 
 function solve_without_regularization(n, x, p, st, ::Val{T}) where {T}
@@ -198,16 +243,18 @@ function (n::RegularizedNeuralODE{R, T})(x, p, st) where {R, T}
         # The observer supplies a sample even when there is no trajectory to differentiate.
         CRC.@ignore_derivatives solve_neuralode_rhs(n, x, p, model, solve_kwargs, Val(T))
     else
-        solve_neuralode_rhs(n, x, p, model, solve_kwargs, Val(T))
+        solve_regularized_trajectory(n, x, p, model, solve_kwargs, Val(T))
+    end
+    nf, succeeded = CRC.@ignore_derivatives (sol.stats.nf, SciMLBase.successful_retcode(sol))
+    if !succeeded
+        return sol, (; st.model, nfe = nf, reg_val = oftype(st.reg_val, NaN), rng, st.training)
     end
     sample, stop = CRC.@ignore_derivatives (observer.sample, observer.stop)
     if sample === nothing
-        SciMLBase.successful_retcode(sol) ||
-            error("NeuralODE local regularization could not sample the forward solution.")
-        return sol, (; st.model, nfe = sol.stats.nf, reg_val = 0.0f0, rng, st.training)
+        return sol, (; st.model, nfe = nf, reg_val = 0.0f0, rng, st.training)
     end
     treg, ureg = sample
     tspan = (treg, stop)
     reg_val, local_nf = local_regularization_from_state(n, model, p, tspan, ureg, Val(T))
-    return sol, (; st.model, nfe = sol.stats.nf + local_nf, reg_val, rng, st.training)
+    return sol, (; st.model, nfe = nf + local_nf, reg_val, rng, st.training)
 end

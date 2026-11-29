@@ -82,10 +82,11 @@ end
         end
 
         function penalty(p)
-            integrator = Zygote.ignore() do
-                probe(p, X, tspan; dt = proposed_dt, options...)
+            integrator, stage_dt = Zygote.ignore() do
+                prob = ODEProblem(linear_rhs, X, tspan, p)
+                DiffEqFlux.init_regularization_probe(prob, (Tsit5(),); dt = proposed_dt, options...)
             end
-            return first(DiffEqFlux.error_estimate_regularization(integrator, p))
+            return first(DiffEqFlux.error_estimate_regularization(integrator, p, stage_dt))
         end
 
         # The smaller accepted step needs a larger perturbation to resolve its residual.
