@@ -7,6 +7,7 @@ run_tests(;
         "BasicNeuralDE" => function ()
             @safetestset "Neural DE" include("BasicNeuralDE/neural_de_tests.jl")
             @safetestset "Neural ODE local regularization" include("BasicNeuralDE/local_regularization_tests.jl")
+            @safetestset "Neural ODE local regularization contract" include("BasicNeuralDE/local_regularization_contract_tests.jl")
             @safetestset "Neural DAE" include("BasicNeuralDE/neural_dae_tests.jl")
             @safetestset "Neural ODE MM" include("BasicNeuralDE/neural_ode_mm_tests.jl")
             return @safetestset "Multiple Shooting" include("BasicNeuralDE/multiple_shoot_tests.jl")
