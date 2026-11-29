@@ -1,4 +1,5 @@
 using Lux
+using SciMLBase: successful_retcode
 using ComponentArrays
 using Optimisers
 using LinearAlgebra
@@ -42,10 +43,20 @@ function (cell::ODELSTMCell)(x, state, ts, p, st)
     return evolved_h, (evolved_h, new_c), st
 end
 
+function hidden_state_at_endpoint(sol, endpoint)
+    saved_time = isempty(sol.t) ? nothing : last(sol.t)
+    if !successful_retcode(sol) || saved_time != endpoint
+        details = "(retcode: $(sol.retcode), last saved time: $saved_time)"
+        error("Hidden-state ODE solve failed for requested time $endpoint $details")
+    end
+    return last(sol.u)
+end
+
 function solve_fixed_step(cell::ODELSTMCell, h, ts, p, st)
-    prob = ODEProblem((u,p,t)->cell.f_node(u,p,st)[1], h, (0.0f0, Float32(ts)))
-    sol = solve(prob, cell.solver; adaptive=false)
-    return sol.u[end], st
+    t_span = (0.0f0, Float32(ts))
+    prob = ODEProblem((u, p, t) -> cell.f_node(u, p, st)[1], h, t_span)
+    sol = solve(prob, cell.solver; adaptive = false)
+    return hidden_state_at_endpoint(sol, t_span[2]), st
 end
 
 function solve_adaptive(cell::ODELSTMCell, h, ts, p, st)
@@ -60,14 +71,14 @@ function solve_adaptive(cell::ODELSTMCell, h, ts, p, st)
             
             prob = ODEProblem((u,p,t)->cell.f_node(u,p,st)[1], h_i, t_span)
             sol = solve(prob, cell.solver, saveat=[t_span[2]], dense=false)
-            results[:, i] = sol.u[end]
+            results[:, i] = hidden_state_at_endpoint(sol, t_span[2])
         end
         return results, st
     else
         t_span = (0.0f0, Float32(ts))
         prob = ODEProblem((u,p,t)->cell.f_node(u,p,st)[1], h, t_span)
         sol = solve(prob, cell.solver, saveat=[t_span[2]], dense=false)
-        return sol.u[end], st
+        return hidden_state_at_endpoint(sol, t_span[2]), st
     end
 end
 

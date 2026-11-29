@@ -16,3 +16,7 @@ const RETESTITEMS_NWORKER_THREADS = parse(Int,
 ReTestItems.runtests(DiffEqFlux; tags = (GROUP == "all" ? nothing : [Symbol(GROUP)]),
     nworkers = RETESTITEMS_NWORKERS,
     nworker_threads = RETESTITEMS_NWORKER_THREADS, testitem_timeout = 3600)
+
+if GROUP in ("all", "basicneuralde")
+    include("odelstm_solve.jl")
+end
