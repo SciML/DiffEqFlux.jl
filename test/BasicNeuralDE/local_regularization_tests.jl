@@ -1,8 +1,13 @@
 using DiffEqFlux, OrdinaryDiffEqTsit5, Random, Test, Zygote
 using OrdinaryDiffEqTsit5: OrdinaryDiffEqCore, SciMLBase
+using Unitful: @u_str
 
 struct LinearTimeModel <: AbstractLuxLayer end
 (::LinearTimeModel)((u, t), p, st) = (only(p) .* u, st)
+
+struct NonautonomousModel <: AbstractLuxLayer end
+nonautonomous_rhs(u, p, t) = (only(p) * (1 + t)) .* u
+(::NonautonomousModel)((u, t), p, st) = (nonautonomous_rhs(u, p, t), st)
 
 const X = [2.0]
 const P = [1.0]
@@ -161,4 +166,81 @@ end
     fd = (reference(Float64.(p) .+ h) - reference(Float64.(p) .- h)) / (2h)
     ad = only(only(Zygote.gradient(q -> last(n(x, q, st)).reg_val, p)))
     @test ad ≈ fd rtol = (eltype(p) === Float32 ? 0.02 : 2.0e-4)
+end
+
+@testset "Reject Unitful states ($mode)" for mode in (:biased, :unbiased)
+    x = [2.0u"m"]
+    n = NeuralODE(
+        LinearTimeModel(), TSPAN, Tsit5(); regularize = mode, time_conditioned = true,
+        dt = 0.5, TOLERANCES...
+    )
+    st = Lux.initialstates(Xoshiro(123), n)
+    @test_throws r"does not support unit-bearing states" n(x, P, st)
+    @test_throws r"does not support unit-bearing states" Zygote.gradient(
+        p -> last(n(x, p, st)).reg_val, P
+    )
+    sol, out = n(x, P, Lux.testmode(st))
+    @test SciMLBase.successful_retcode(sol)
+    @test iszero(out.reg_val)
+    @test only(last(sol.u)) ≈ only(x) * exp(last(TSPAN)) rtol = 2.0e-6
+end
+
+@testset "Time-dependent penalty gradient ($mode)" for mode in (:biased, :unbiased)
+    x, model, rhs = X, NonautonomousModel(), nonautonomous_rhs
+    options = (; dt = 0.5, TOLERANCES...)
+    n = NeuralODE(
+        model, TSPAN, Tsit5(); regularize = mode, time_conditioned = true, options...
+    )
+    st = Lux.initialstates(Xoshiro(123), n)
+    sol, out = n(x, P, st)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.stats.naccept == 1
+    @test iszero(sol.stats.nreject)
+
+    stop = last(TSPAN)
+    t, u = if mode === :biased
+        first(TSPAN), x
+    else
+        t = rand(copy(st.rng), Float64) * stop
+        reference = solve(ODEProblem(rhs, x, TSPAN, P), Tsit5(); options...)
+        t, reference(t)
+    end
+    function reference_penalty(p)
+        integrator = init(ODEProblem(rhs, u, (t, stop), p), Tsit5(); dt = stop - t, TOLERANCES...)
+        penalty, elapsed = solver_penalty(integrator)
+        @test iszero(integrator.stats.nreject)
+        @test elapsed ≈ stop - t
+        return penalty
+    end
+    @test out.reg_val ≈ reference_penalty(P) rtol = 1.0e-8
+    h = 1.0e-5
+    fd = (reference_penalty(P .+ h) - reference_penalty(P .- h)) / (2h)
+    @test !iszero(fd)
+    ad = only(only(Zygote.gradient(p -> last(n(x, p, st)).reg_val, P)))
+    @test ad ≈ fd rtol = 2.0e-4
+end
+
+@testset "Replay matches the Tsit5 stages ($T)" for T in (Float64, BigFloat)
+    ext = Base.get_extension(DiffEqFlux, :DiffEqFluxOrdinaryDiffEqTsit5Ext)
+    x, p, tspan = T.(X), T.(P), T.(TSPAN)
+    t, stop = tspan
+    dt, abstol, reltol = stop - t, T(0.01), zero(T)
+    stages = Tuple{T, Vector{T}}[]
+    function recording_rhs(u, p, t)
+        push!(stages, (t, copy(u)))
+        return nonautonomous_rhs(u, p, t)
+    end
+    probe = init(ODEProblem(recording_rhs, x, tspan, p), Tsit5(); dt, abstol, reltol)
+    step!(probe)
+    @test iszero(probe.stats.nreject)
+    solver_stages = copy(stages)
+    empty!(stages)
+
+    replay = ext._tsit5_error_estimate_regularization(
+        x, recording_rhs, p, t, dt, abstol, reltol, probe.opts.internalnorm
+    )
+    @test length(stages) == length(solver_stages) == 7
+    @test first.(stages) ≈ first.(solver_stages)
+    @test reduce(hcat, last.(stages)) ≈ reduce(hcat, last.(solver_stages))
+    @test replay ≈ OrdinaryDiffEqCore.get_EEst(probe)
 end

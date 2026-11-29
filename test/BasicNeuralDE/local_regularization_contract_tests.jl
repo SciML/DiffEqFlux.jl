@@ -403,3 +403,25 @@ end
     @test isfinite(stopped_out.reg_val) && stopped_out.reg_val > 0
     @test stopped_out.nfe > stopped_sol.stats.nf
 end
+
+@testset "Callable time span ($mode)" for mode in (:biased, :unbiased)
+    span(p) = (0.0, only(p))
+    options = (; regularize = mode, dt = 0.25, TOLERANCES...)
+    model = LinearRegularizationRHS()
+    n = NeuralODE(model, span, Tsit5(); options...)
+    fixed = NeuralODE(model, span(P), Tsit5(); options...)
+    st = initial_state(n)
+    sol, out = n(X, P, st)
+    fixed_sol, fixed_out = fixed(X, P, st)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.t == fixed_sol.t
+    @test sol.u == fixed_sol.u
+    @test out.reg_val == fixed_out.reg_val > 0
+    @test out.nfe == fixed_out.nfe
+    p2 = [0.5]
+    @test last(first(n(X, p2, st)).t) == last(span(p2))
+    penalty(node, p) = last(node(X, p, st)).reg_val
+    @test only(Zygote.gradient(p -> penalty(n, p), P)) ≈
+        only(Zygote.gradient(p -> penalty(fixed, p), P))
+    @test_throws r"nonzero time span" n(X, [0.0], st)
+end
