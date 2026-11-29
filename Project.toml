@@ -22,11 +22,13 @@ Static = "aedffcd0-7271-4cad-89d0-dc628f76c6d3"
 
 [weakdeps]
 DataInterpolations = "82cc6244-b520-54b8-b5a6-8a565e85f1d0"
+DiffEqBase = "2b5f629d-d688-5b77-993f-72d75c75574e"
+OrdinaryDiffEqCore = "bbf590c4-e513-4bbe-9b18-05decba2e5d8"
 OrdinaryDiffEqTsit5 = "b1df2697-797e-41e3-8120-5422d3b24e4a"
 
 [extensions]
 DiffEqFluxDataInterpolationsExt = "DataInterpolations"
-DiffEqFluxOrdinaryDiffEqTsit5Ext = "OrdinaryDiffEqTsit5"
+DiffEqFluxOrdinaryDiffEqTsit5Ext = ["DiffEqBase", "OrdinaryDiffEqCore", "OrdinaryDiffEqTsit5"]
 
 [compat]
 ADTypes = "1.22.3"
@@ -38,6 +40,7 @@ ComponentArrays = "0.15.37"
 ConcreteStructs = "0.2.3"
 DataInterpolations = "9.0, 10.1"
 DelayDiffEq = "6.2.0"
+DiffEqBase = "7"
 DiffEqCallbacks = "4.17"
 Distances = "0.10.11"
 Distributed = "1.10"
@@ -58,6 +61,7 @@ OptimizationOptimJL = "0.4.14"
 OptimizationOptimisers = "0.3.21"
 OrdinaryDiffEq = "7"
 OrdinaryDiffEqBDF = "2.1.1"
+OrdinaryDiffEqCore = "4"
 OrdinaryDiffEqFIRK = "2"
 OrdinaryDiffEqRosenbrock = "2"
 OrdinaryDiffEqSDIRK = "2"

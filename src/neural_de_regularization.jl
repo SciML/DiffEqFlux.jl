@@ -7,10 +7,12 @@ end
 
 function regularized_neuralode(model, tspan, regularize, args, kwargs)
     regularize in (:none, :unbiased, :biased) ||
-        throw(ArgumentError(
+        throw(
+        ArgumentError(
             "regularize must be one of (:none, :unbiased, :biased), " *
-            "or `nothing` to use the ordinary NeuralODE."
-        ))
+                "or `nothing` to use the ordinary NeuralODE."
+        )
+    )
     return RegularizedNeuralODE{regularize}(model, tspan, args, kwargs)
 end
 
@@ -35,7 +37,7 @@ function solve_neuralode(n::RegularizedNeuralODE, x, p, st, kwargs)
         prob, n.args...;
         sensealg = InterpolatingAdjoint(; autojacvec = ZygoteVJP()), kwargs...
     )
-    sol, model.st
+    return sol, model.st
 end
 
 function error_estimate_regularization end
@@ -69,27 +71,9 @@ function (state::ReservoirState)(integrator)
     state.pending_t = integrator.t
     state.pending_u === nothing && (state.pending_u = similar(integrator.u))
     copyto!(state.pending_u, integrator.u)
-    SciMLBase.u_modified!(integrator, false)
+    # Report a storage-only callback so the adjoint records no event to replay.
+    SciMLBase.derivative_discontinuity!(integrator, false)
     return nothing
-end
-
-function SciMLSensitivity._track_callback(
-        cb::SciMLBase.DiscreteCallback{C, A}, t, u, p, sensealg
-    ) where {C, A <: ReservoirState}
-    return cb
-end
-
-function SciMLSensitivity._setup_reverse_callbacks(
-        cb::SciMLBase.DiscreteCallback{C, A},
-        affect::A, sensealg, dgdu,
-        dgdp,
-        loss_ref, terminated
-    ) where {C, A <: ReservoirState}
-    return SciMLBase.DiscreteCallback(
-        (u, t, integrator) -> false,
-        integrator -> nothing;
-        save_positions = (false, false),
-    )
 end
 
 function local_regularization_from_state(n, x, p, st, kws, treg, ureg)
@@ -144,7 +128,7 @@ function solve_without_regularization(n::RegularizedNeuralODE, x, p, st)
         kws :
         merge(kws, (; saveat = [last(n.tspan)]))
     sol, model_st = solve_neuralode(n, x, p, st, solve_kwargs)
-    sol, (; model = model_st, nfe = sol.destats.nf, reg_val = 0.0f0, st.rng, st.training)
+    return sol, (; model = model_st, nfe = sol.stats.nf, reg_val = 0.0f0, st.rng, st.training)
 end
 
 function (n::RegularizedNeuralODE{:none})(x, p, st)
@@ -169,8 +153,8 @@ function solve_biased_regularization(n::RegularizedNeuralODE, x, p, st)
             merge(kws, (; callback))
         end
         if !haskey(kws, :saveat) &&
-           !haskey(kws, :save_everystep) &&
-           !(haskey(kws, :dense) && kws[:dense] === true)
+                !haskey(kws, :save_everystep) &&
+                !(haskey(kws, :dense) && kws[:dense] === true)
             solve_kwargs = merge(solve_kwargs, (; save_everystep = false, save_end = true))
         end
         solve_kwargs
@@ -183,9 +167,9 @@ function solve_biased_regularization(n::RegularizedNeuralODE, x, p, st)
         reservoir.treg, reservoir.ureg
     end
     reg_val, local_nf = local_regularization_from_state(n, x, p, st, kws, treg, ureg)
-    nfe = sol.destats.nf + local_nf
+    nfe = sol.stats.nf + local_nf
 
-    sol, (; model = model_st, nfe, reg_val, rng, st.training)
+    return sol, (; model = model_st, nfe, reg_val, rng, st.training)
 end
 
 function solve_unbiased_regularization(n::RegularizedNeuralODE, x, p, st)
@@ -209,9 +193,9 @@ function solve_unbiased_regularization(n::RegularizedNeuralODE, x, p, st)
         error("Failed to recover unbiased regularization state from the saved solution grid.")
     ureg = CRC.@ignore_derivatives copy(sol.u[idx])
     reg_val, local_nf = local_regularization_from_state(n, x, p, st, kws, treg, ureg)
-    nfe = sol.destats.nf + local_nf
+    nfe = sol.stats.nf + local_nf
 
-    sol, (; model = model_st, nfe, reg_val, rng, st.training)
+    return sol, (; model = model_st, nfe, reg_val, rng, st.training)
 end
 
 function (n::RegularizedNeuralODE{:unbiased})(x, p, st)
