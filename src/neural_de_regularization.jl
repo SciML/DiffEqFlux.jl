@@ -1,3 +1,34 @@
+@concrete struct TimeConditionedNeuralODE <: NeuralDELayer
+    model <: AbstractLuxLayer
+    tspan
+    args
+    kwargs
+end
+
+(n::TimeConditionedNeuralODE)(x, p, st) = solve_time_conditioned_neuralode(n, x, p, st)
+
+neuralode_input(::Val{false}, u, t) = u
+neuralode_input(::Val{true}, u, t) = (u, t)
+
+function neuralode_function(model, time_conditioned::Val{T}) where {T}
+    dudt(u, p, t) = model(neuralode_input(time_conditioned, u, t), p)
+    return T ? ODEFunction{false}(dudt) : ODEFunction{false}(dudt; tgrad = basic_tgrad)
+end
+
+function solve_neuralode_rhs(n, x, p, model, kwargs, time_conditioned)
+    prob = ODEProblem{false}(neuralode_function(model, time_conditioned), x, n.tspan, p)
+    return solve(
+        prob, n.args...;
+        sensealg = InterpolatingAdjoint(; autojacvec = ZygoteVJP()), kwargs...
+    )
+end
+
+function solve_time_conditioned_neuralode(n, x, p, st)
+    model = StatefulLuxLayer{fixed_state_type(n.model)}(n.model, nothing, st)
+    sol = solve_neuralode_rhs(n, x, p, model, n.kwargs, Val(true))
+    return sol, model.st
+end
+
 @concrete struct RegularizedNeuralODE{R, TimeConditioned} <: NeuralDELayer
     model <: AbstractLuxLayer
     tspan
@@ -16,13 +47,19 @@ function regularized_neuralode(model, tspan, regularize, time_conditioned, args,
     return RegularizedNeuralODE{regularize, time_conditioned}(model, tspan, args, kwargs)
 end
 
-LuxCore.initialstates(rng::AbstractRNG, n::RegularizedNeuralODE) = (;
-    model = LuxCore.initialstates(rng, n.model),
-    nfe = -1,
-    reg_val = 0.0f0,
-    rng = Lux.replicate(rng),
-    training = Val(true),
-)
+owned_regularization_rng(rng::AbstractRNG) = Lux.replicate(rng)
+owned_regularization_rng(rng::Random.TaskLocalRNG) = copy(rng)
+
+function LuxCore.initialstates(rng::AbstractRNG, n::RegularizedNeuralODE)
+    model_rng = owned_regularization_rng(rng)
+    return (;
+        model = LuxCore.initialstates(model_rng, n.model),
+        nfe = -1,
+        reg_val = 0.0f0,
+        rng = owned_regularization_rng(model_rng),
+        training = Val(true),
+    )
+end
 
 function error_estimate_regularization end
 
@@ -41,10 +78,12 @@ end
 mutable struct ReservoirState{R}
     rng::R
     count::Int
+    stop::Union{Nothing, Number}
     sample::Union{Nothing, Tuple{Number, Any}}
 end
 
 function (reservoir::ReservoirState)(integrator)
+    reservoir.stop = integrator.t
     reservoir.count += 1
     if reservoir.count == 1 || rand(reservoir.rng, 1:reservoir.count) == 1
         reservoir.sample = (integrator.tprev, copy(integrator.uprev))
@@ -54,44 +93,42 @@ function (reservoir::ReservoirState)(integrator)
     return nothing
 end
 
-function regularization_callback(::Val{:biased}, rng)
-    reservoir = ReservoirState(rng, 0, nothing)
+function regularization_callback(mode, rng)
+    observer = regularization_observer(mode, rng)
     callback = SciMLBase.DiscreteCallback(
         (u, t, integrator) -> t != integrator.tprev,
-        reservoir;
+        observer;
         save_positions = (false, false),
     )
-    return reservoir, callback
+    return observer, callback
 end
 
-mutable struct UnbiasedSample
-    time::Union{Nothing, Number}
+regularization_observer(::Val{:biased}, rng) = ReservoirState(rng, 0, nothing, nothing)
+
+mutable struct UnbiasedSample{R}
+    rng::R
+    start::Union{Nothing, Number}
+    stop::Union{Nothing, Number}
     sample::Union{Nothing, Tuple{Number, Any}}
 end
 
-function regularization_callback(::Val{:unbiased}, rng)
-    sample = UnbiasedSample(nothing, nothing)
-    function initialize(c, u, t, integrator)
-        tf = convert(typeof(t), last(SciMLBase.get_sol(integrator).prob.tspan))
-        treg = t + rand(rng, typeof(t)) * (tf - t)
-        # A floating-point sample can round to the endpoint, where no local step fits.
-        sample.time = treg == tf ? (t < tf ? prevfloat(tf) : nextfloat(tf)) : treg
-        SciMLBase.derivative_discontinuity!(integrator, false)
-        return nothing
+regularization_observer(::Val{:unbiased}, rng) = UnbiasedSample(rng, nothing, nothing, nothing)
+
+function (observer::UnbiasedSample)(integrator)
+    (; t, tprev, tdir) = integrator
+    t0 = something(observer.start, tprev)
+    observer.start = t0
+    observer.stop = t
+    # Retain the old uniform sample unless the new draw lies in the latest step.
+    # This gives the new segment probability proportional to its duration.
+    treg = t0 + rand(observer.rng, typeof(t)) * (t - t0)
+    if tdir * (treg - tprev) >= 0
+        # Rounding to the endpoint would leave no room for a local step.
+        treg == t && (treg = tdir > 0 ? prevfloat(t) : nextfloat(t))
+        observer.sample = (treg, copy(integrator(treg)))
     end
-    function condition(u, t, integrator)
-        return sample.sample === nothing && integrator.tdir * (t - sample.time) >= 0
-    end
-    function capture!(integrator)
-        treg = sample.time
-        sample.sample = (treg, copy(integrator(treg)))
-        SciMLBase.derivative_discontinuity!(integrator, false)
-        return nothing
-    end
-    callback = SciMLBase.DiscreteCallback(
-        condition, capture!; initialize, save_positions = (false, false)
-    )
-    return sample, callback
+    SciMLBase.derivative_discontinuity!(integrator, false)
+    return nothing
 end
 
 function local_regularization_from_state(n, model, p, tspan, ureg, time_conditioned)
@@ -102,18 +139,25 @@ function local_regularization_from_state(n, model, p, tspan, ureg, time_conditio
                 return key ∉ (
                     :callback, :callback_adj, :sensealg, :tspan, :tstops, :d_discontinuities,
                     :saveat, :save_idxs, :save_on, :save_start, :save_end, :save_everystep,
-                    :save_discretes, :dense, :calck,
+                    :save_discretes, :dense, :calck, :advance_to_tstop, :stop_at_next_tstop,
                 )
             end
         )
         prob = ODEProblem{false}(neuralode_function(model, time_conditioned), ureg, tspan, p)
-        SciMLBase.init(prob, n.args...; kws..., save_on = false, dense = false)
+        SciMLBase.init(
+            prob, n.args...; kws..., save_on = false, dense = false,
+            advance_to_tstop = false, stop_at_next_tstop = false
+        )
     end
     return error_estimate_regularization(integrator, p)
 end
 
-function solve_without_regularization(n, x, p, st, time_conditioned)
-    sol, model_st = solve_neuralode(n, x, p, st.model, time_conditioned)
+function solve_without_regularization(n, x, p, st, ::Val{T}) where {T}
+    sol, model_st = if T
+        solve_time_conditioned_neuralode(n, x, p, st.model)
+    else
+        NeuralODE(n.model, n.tspan, n.args, n.kwargs)(x, p, st.model)
+    end
     return sol, (; model = model_st, nfe = sol.stats.nf, reg_val = 0.0f0, st.rng, st.training)
 end
 
@@ -136,7 +180,7 @@ function (n::RegularizedNeuralODE{R, T})(x, p, st) where {R, T}
         CRC.@ignore_derivatives check_stateless_rhs(state)
         return y
     end
-    rng = Lux.replicate(st.rng)
+    rng = owned_regularization_rng(st.rng)
     observer, solve_kwargs = CRC.@ignore_derivatives begin
         observer, callback = regularization_callback(Val(R), rng)
         user_callback = get(n.kwargs, :callback, nothing)
@@ -145,13 +189,23 @@ function (n::RegularizedNeuralODE{R, T})(x, p, st) where {R, T}
         # The unbiased observer interpolates even when saved output is sparse.
         observer, R === :unbiased ? merge(kws, (; calck = true)) : kws
     end
-    sol = solve_neuralode_rhs(n, x, p, model, solve_kwargs, Val(T))
-    treg, ureg = CRC.@ignore_derivatives begin
-        observer.sample === nothing &&
-            error("NeuralODE local regularization could not sample the forward solution.")
-        observer.sample
+    no_saved_states = !get(solve_kwargs, :save_on, true) &&
+        get(solve_kwargs, :save_start, true) === false &&
+        get(solve_kwargs, :save_end, true) === false
+    sol = if no_saved_states
+        # The observer supplies a sample even when there is no trajectory to differentiate.
+        CRC.@ignore_derivatives solve_neuralode_rhs(n, x, p, model, solve_kwargs, Val(T))
+    else
+        solve_neuralode_rhs(n, x, p, model, solve_kwargs, Val(T))
     end
-    tspan = (treg, convert(typeof(treg), last(sol.prob.tspan)))
+    sample, stop = CRC.@ignore_derivatives (observer.sample, observer.stop)
+    if sample === nothing
+        SciMLBase.successful_retcode(sol) ||
+            error("NeuralODE local regularization could not sample the forward solution.")
+        return sol, (; st.model, nfe = sol.stats.nf, reg_val = 0.0f0, rng, st.training)
+    end
+    treg, ureg = sample
+    tspan = (treg, stop)
     reg_val, local_nf = local_regularization_from_state(n, model, p, tspan, ureg, Val(T))
     return sol, (; st.model, nfe = sol.stats.nf + local_nf, reg_val, rng, st.training)
 end

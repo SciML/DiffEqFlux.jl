@@ -15,6 +15,21 @@ component_norm(norm, u, t) = norm(u, t)
 # For the differentiated broadcast, use the default norm's scalar primal formula.
 component_norm(::typeof(ODE_DEFAULT_NORM), u::Union{Real, Complex}, t) = abs(u)
 
+replay_norm(norm, residuals, t) = norm(residuals, t)
+
+function CRC.rrule(
+        config::CRC.RuleConfig{>:CRC.HasReverseMode}, ::typeof(replay_norm),
+        norm::typeof(ODE_DEFAULT_NORM), residuals, t
+    )
+    value, back = CRC.rrule_via_ad(config, norm, residuals, t)
+    function replay_norm_pullback(Δ)
+        # Select the zero subgradient of the RMS norm at an exactly zero residual.
+        dresiduals = iszero(value) ? zero(residuals) : back(Δ)[2]
+        return CRC.NoTangent(), CRC.NoTangent(), dresiduals, CRC.NoTangent()
+    end
+    return value, replay_norm_pullback
+end
+
 function _tsit5_error_estimate_regularization(
         uprev, rhs, p, t, dt, abstol, reltol, internalnorm
     )
@@ -41,15 +56,17 @@ function _tsit5_error_estimate_regularization(
     )
     scalar_norm(u) = component_norm(internalnorm, u, t)
     residuals = @. utilde / (abstol + max(scalar_norm(uprev), scalar_norm(unew)) * reltol)
-    return internalnorm(residuals, t) * abs(dt)
+    return replay_norm(internalnorm, residuals, t) * abs(dt)
 end
 
 function error_estimate_regularization(integrator::DEIntegrator{Alg}, p) where {Alg <: Tsit5}
     integrator.opts.adaptive ||
         throw(ArgumentError("NeuralODE local regularization requires adaptive=true."))
+    accepted_before = integrator.stats.naccept
     step!(integrator)
+    integrator.stats.naccept == accepted_before + 1 ||
+        error("The NeuralODE local regularization probe requires exactly one accepted step.")
     dt = integrator.t - integrator.tprev
-    iszero(dt) && error("The NeuralODE local regularization probe did not accept a step.")
     return get_EEst(integrator) * abs(dt), integrator.stats.nf
 end
 
