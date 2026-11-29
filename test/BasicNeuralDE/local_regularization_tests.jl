@@ -126,3 +126,38 @@ end
         @test observed_rng[] == output_rng
     end
 end
+
+@testset "Stage size and elapsed time ($label)" for (label, x, p, span, dt, dtmax, elapsed, options) in (
+        (
+            "Float32 rounded time", Float32[2], Float32[4], (1.0f6, 1.0f6 + 0.25f0),
+            0.15f0, 0.15f0, 0.25f0, (; abstol = 0.01f0, reltol = 0.0f0),
+        ),
+        ("Float64 clipped dt", X, P, (0.0, 0.25), 0.8, 0.25, 0.25, TOLERANCES),
+    )
+    n = NeuralODE(
+        LinearTimeModel(), span, Tsit5(); regularize = :biased, time_conditioned = true,
+        dt, dtmax, options...
+    )
+    st = Lux.initialstates(Xoshiro(123), n)
+    sol, out = n(x, p, st)
+    @test sol.stats.naccept == 1
+    @test iszero(sol.stats.nreject)
+    primal = probe(p, x, span; dt, dtmax, options...)
+    expected, actual_elapsed = solver_penalty(primal)
+    @test actual_elapsed == elapsed
+    @test out.reg_val ≈ expected
+
+    function reference(q)
+        # Use Float64 so rounding in the small embedded residual is below the FD signal.
+        t, stage_dt = Float64(first(span)), Float64(dtmax)
+        integrator = probe(q, Float64.(x), (t, t + stage_dt); dt = stage_dt, options...)
+        step!(integrator)
+        @test integrator.t - integrator.tprev ≈ stage_dt
+        @test iszero(integrator.stats.nreject)
+        return OrdinaryDiffEqCore.get_EEst(integrator) * abs(elapsed)
+    end
+    h = 1.0e-5
+    fd = (reference(Float64.(p) .+ h) - reference(Float64.(p) .- h)) / (2h)
+    ad = only(only(Zygote.gradient(q -> last(n(x, q, st)).reg_val, p)))
+    @test ad ≈ fd rtol = (eltype(p) === Float32 ? 0.02 : 2.0e-4)
+end

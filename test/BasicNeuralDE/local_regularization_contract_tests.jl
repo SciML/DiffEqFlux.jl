@@ -353,3 +353,53 @@ ordinary_dispatch(::NeuralODE{LinearRegularizationRHS}) = :specialized
         @test out.nfe == sol.stats.nf
     end
 end
+
+@testset "NamedTuple and ComponentArray losses ($mode)" for mode in (:biased, :unbiased)
+    model = Lux.Dense(1 => 1; init_weight = Lux.ones32)
+    span = (0.0f0, 0.5f0)
+    x = Float32[2]
+    options = (; regularize = mode, dt = 0.5f0, abstol = 0.01f0, reltol = 0.0f0)
+    n = NeuralODE(model, span, Tsit5(); options...)
+    named, st = Lux.setup(Xoshiro(123), n)
+    flat = ComponentArray(named)
+    penalty(p) = last(n(x, p, st)).reg_val
+    endpoint(p) = sum(last(first(n(x, p, st)).u))
+    function combined(node, p)
+        sol, out = node(x, p, st)
+        return sum(last(sol.u)) + out.reg_val
+    end
+    @test named isa NamedTuple
+    @test penalty(named) == penalty(flat) > 0
+    flat_penalty = only(Zygote.gradient(penalty, flat))
+    @test !iszero(flat_penalty)
+    flat_combined = only(Zygote.gradient(p -> combined(n, p), flat))
+    @test flat_combined ≈ only(Zygote.gradient(endpoint, flat)) + flat_penalty
+    @test ComponentArray(only(Zygote.gradient(penalty, named))) ≈ flat_penalty
+    @test_throws r"ComponentArray.*GaussAdjoint" Zygote.gradient(p -> combined(n, p), named)
+
+    gauss = NeuralODE(
+        model, span, Tsit5(); options..., sensealg = GaussAdjoint(; autojacvec = ZygoteVJP())
+    )
+    @test ComponentArray(only(Zygote.gradient(p -> combined(gauss, p), named))) ≈
+        flat_combined rtol = 2.0f-4
+end
+
+@testset "Failed solve and intentional termination ($mode)" for mode in (:biased, :unbiased)
+    options = (; regularize = mode, dt = 0.1, maxiters = 1, TOLERANCES...)
+    n = NeuralODE(LinearRegularizationRHS(), TSPAN, Tsit5(); options...)
+    sol, out = n(X, P, initial_state(n))
+    @test sol.retcode == SciMLBase.ReturnCode.MaxIters
+    @test sol.stats.naccept == 1
+    @test isnan(out.reg_val)
+    @test out.nfe == sol.stats.nf
+
+    callback = DiscreteCallback(
+        (u, t, integrator) -> t == 0.1, SciMLBase.terminate!;
+        save_positions = (false, false)
+    )
+    stopped = NeuralODE(LinearRegularizationRHS(), TSPAN, Tsit5(); options..., callback)
+    stopped_sol, stopped_out = stopped(X, P, initial_state(stopped))
+    @test stopped_sol.retcode == SciMLBase.ReturnCode.Terminated
+    @test isfinite(stopped_out.reg_val) && stopped_out.reg_val > 0
+    @test stopped_out.nfe > stopped_sol.stats.nf
+end
