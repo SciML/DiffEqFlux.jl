@@ -240,6 +240,23 @@ end
     @test first(layer(r, ps, st))[:, :, :, 1] == r[:, :, 1, :]
 end
 
+# Fixtures for ODERNN checks against closed-form solutions: the cell adds its input to the
+# hidden state, and the dynamics are dh/dt = 0.7h.
+struct AdditiveCell <: Lux.AbstractLuxLayer end
+(::AdditiveCell)(x::AbstractArray, ps, st) = ((x, (x,)), st)
+(::AdditiveCell)((x, (h,))::Tuple, ps, st) = ((h .+ x, (h .+ x,)), st)
+
+struct LinearGrowth <: Lux.AbstractLuxLayer end
+(::LinearGrowth)(h, ps, st) = (0.7 .* h, st)
+
+# A vector whose indices start at 0.
+struct ZeroBasedVector{T} <: AbstractVector{T}
+    v::Vector{T}
+end
+Base.size(z::ZeroBasedVector) = size(z.v)
+Base.axes(z::ZeroBasedVector) = (Base.IdentityUnitRange(0:(length(z.v) - 1)),)
+Base.getindex(z::ZeroBasedVector, i::Int) = z.v[i + 1]
+
 @testset "ODERNN" begin
     rng = Xoshiro(0)
 
@@ -340,5 +357,23 @@ end
             ps, st = Lux.setup(rng, odernn)
             @test_throws ErrorException odernn((x, ts), ps, st)
         end
+    end
+
+    @testset "closed form" begin
+        odernn = ODERNN(
+            LinearGrowth(), AdditiveCell(), Tsit5();
+            return_sequence = true, abstol = 1.0e-12, reltol = 1.0e-12
+        )
+        ps, st = Lux.setup(rng, odernn)
+        x = reshape([2.0, 3.0, 5.0], 1, 3, 1)
+        expected = (2, 3 + 2exp(0.07), 5 + 3exp(0.63) + 2exp(0.7))
+
+        # The rational time is promoted to Float64 by `ODEProblem`.
+        out = first(odernn((x, Real[0.0, 1 // 10, 1.0]), ps, st))
+        @test out isa Tuple && length(out) == 3
+        @test all(only.(out) .≈ expected)
+
+        ts = [0.0, 0.1, 1.0]
+        @test first(odernn((x, ZeroBasedVector(ts)), ps, st)) == first(odernn((x, ts), ps, st))
     end
 end

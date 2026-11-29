@@ -689,7 +689,7 @@ function (odernn::ODERNN)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps,
             odernn.kwargs...,
             saveat = (), save_everystep = false, save_start = false, save_end = true
         )
-        CRC.@ignore_derivatives __check_odernn_solve(sol, tspan)
+        CRC.@ignore_derivatives __check_odernn_solve(sol, prob.tspan)
         return last(sol.u)
     end
 
