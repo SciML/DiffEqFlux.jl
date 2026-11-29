@@ -1,5 +1,5 @@
 using DiffEqFlux, OrdinaryDiffEqTsit5, Random, Test, Zygote
-using OrdinaryDiffEqTsit5: SciMLBase
+using OrdinaryDiffEqTsit5: OrdinaryDiffEqCore, SciMLBase
 using ComponentArrays: ComponentArray
 
 struct LinearRegularizationRHS <: AbstractLuxLayer end
@@ -114,14 +114,16 @@ initial_state(n) = Lux.initialstates(Xoshiro(123), n)
 
     @testset "Dense disabled modes and trajectory gradient" begin
         model = Dense(1 => 1)
-        rng = Xoshiro(123)
-        p = ComponentArray(Lux.initialparameters(rng, model))
-        ordinary = NeuralODE(model, TSPAN, Tsit5())
+        p = ComponentArray(; weight = ones(1, 1), bias = zeros(1))
+        options = (; abstol = 1.0e-10, reltol = 1.0e-10)
+        ordinary = NeuralODE(model, TSPAN, Tsit5(); options...)
         reference_st = initial_state(ordinary)
         reference, _ = ordinary(X, p, reference_st)
         reference_dp = only(Zygote.gradient(q -> sum(first(ordinary(X, q, reference_st))), p))
+        @test only.(reference.u) ≈ 2 .* exp.(reference.t) rtol = 1.0e-9
+        @test only(last(reference.u)) ≈ 2exp(1) rtol = 1.0e-9
         for mode in (:none, :biased, :unbiased)
-            n = NeuralODE(model, TSPAN, Tsit5(); regularize = mode)
+            n = NeuralODE(model, TSPAN, Tsit5(); regularize = mode, options...)
             st = initial_state(n)
             mode === :none || (st = Lux.testmode(st))
             sol, out = n(X, p, st)
@@ -130,13 +132,16 @@ initial_state(n) = Lux.initialstates(Xoshiro(123), n)
             @test iszero(out.reg_val)
             @test out.rng == st.rng
             @test only(Zygote.gradient(q -> sum(first(n(X, q, st))), p)) == reference_dp
+            endpoint_dp = only(Zygote.gradient(q -> only(last(first(n(X, q, st)).u)), p))
+            @test only(endpoint_dp.weight) ≈ 2exp(1) rtol = 1.0e-9
+            @test only(endpoint_dp.bias) ≈ exp(1) - 1 rtol = 1.0e-9
         end
     end
 
-    @testset "Explicit time input" begin
+    @testset "Explicit time input ($mode)" for mode in (nothing, :none)
         n = NeuralODE(
             TimeConditionedRHS(), TSPAN, Tsit5(); time_conditioned = true,
-            regularize = :none, saveat = 0.25
+            regularize = mode, saveat = 0.25
         )
         sol, _ = n(X, P, initial_state(n))
         @test only(last(sol.u)) ≈ 2.5
@@ -179,5 +184,153 @@ initial_state(n) = Lux.initialstates(Xoshiro(123), n)
         @test affected == [0.25]
         @test x == X
         @test out.nfe == calls[]
+    end
+end
+
+struct ZeroRegularizationRHS <: AbstractLuxLayer end
+(::ZeroRegularizationRHS)(u, p, st) = (p .* zero.(u), st)
+
+ordinary_dispatch(n) = :fallback
+ordinary_dispatch(::NeuralODE{LinearRegularizationRHS}) = :specialized
+
+@testset "NeuralODE integration regressions" begin
+    @testset "Ordinary NeuralODE model dispatch" begin
+        n = NeuralODE(LinearRegularizationRHS(), TSPAN, Tsit5(); saveat = 0.25)
+        @test ordinary_dispatch(n) === :specialized
+        @test fieldnames(typeof(n)) == (:model, :tspan, :args, :kwargs)
+        @test Tuple(typeof(n).parameters) == map(typeof, (n.model, n.tspan, n.args, n.kwargs))
+    end
+
+    @testset "Zero residual gradient" begin
+        x, p = [2.0, 1.0], [1.0, 2.0]
+        n = NeuralODE(ZeroRegularizationRHS(), TSPAN, Tsit5(); regularize = :biased, dt = 1.0)
+        st = initial_state(n)
+        penalty(q) = last(n(x, q, st)).reg_val
+        @test iszero(penalty(p))
+        @test only(Zygote.gradient(penalty, p)) == zero(p)
+    end
+
+    @testset "Single-step probe with multi-step forward options" begin
+        span = (0.0, 0.9)
+        flags = Tuple{Bool, Bool}[]
+        callback = DiscreteCallback(
+            (u, t, integrator) -> false,
+            identity;
+            initialize = (c, u, t, integrator) -> begin
+                push!(flags, (integrator.opts.advance_to_tstop, integrator.opts.stop_at_next_tstop))
+                SciMLBase.derivative_discontinuity!(integrator, false)
+            end,
+            save_positions = (false, false),
+        )
+        options = (; dt = 0.25, dtmax = 0.25, TOLERANCES...)
+        n = NeuralODE(
+            LinearRegularizationRHS(), span, Tsit5();
+            regularize = :biased, advance_to_tstop = true, stop_at_next_tstop = true,
+            tstops = [0.5], callback, options...
+        )
+        st = initial_state(n)
+        sol, out = n(X, P, st)
+        @test flags == [(true, true)]
+        @test sol.t == [0.0, 0.25, 0.5, 0.75, 0.9]
+
+        rng = copy(st.rng)
+        selected = 1
+        for i in 2:(length(sol.t) - 1)
+            rand(rng, 1:i) == 1 && (selected = i)
+        end
+        t, u = sol.t[selected], sol.u[selected]
+        @test t + 0.25 < last(span)
+
+        function probe(q)
+            rhs(x, p, t) = only(p) .* x
+            prob = ODEProblem(rhs, u, (t, t + 0.25), q)
+            integ = init(prob, Tsit5(); options...)
+            step!(integ)
+            @test integ.stats.naccept == 1
+            return OrdinaryDiffEqCore.get_EEst(integ) * abs(integ.t - integ.tprev), integ.stats.nf
+        end
+        expected, nf = probe(P)
+        @test out.reg_val ≈ expected rtol = 1.0e-8
+        @test out.nfe == sol.stats.nf + nf
+        h = 1.0e-5
+        fd = (first(probe(P .+ h)) - first(probe(P .- h))) / (2h)
+        ad = only(only(Zygote.gradient(p -> last(n(X, p, st)).reg_val, P)))
+        @test ad ≈ fd rtol = 2.0e-4
+    end
+
+    @testset "Sampling on the completed trajectory" begin
+        stop = 0.1
+        callback = DiscreteCallback(
+            (u, t, integrator) -> t == stop, SciMLBase.terminate!;
+            save_positions = (false, false)
+        )
+        options = (; dt = stop, TOLERANCES...)
+        n = NeuralODE(
+            LinearRegularizationRHS(), TSPAN, Tsit5();
+            regularize = :unbiased, tstops = [stop], callback, dense = false, options...
+        )
+        st = initial_state(n)
+        t = stop * rand(copy(st.rng), Float64)
+        reference = solve(
+            ODEProblem((x, p, t) -> only(p) .* x, X, (0.0, stop), P), Tsit5(); options...
+        )
+        local_prob = ODEProblem((x, p, t) -> only(p) .* x, reference(t), (t, stop), P)
+        local_step = init(local_prob, Tsit5(); options...)
+        step!(local_step)
+        expected = OrdinaryDiffEqCore.get_EEst(local_step) * (stop - t)
+        @test expected > 0
+
+        sol, out = n(X, P, st)
+        @test sol.retcode == SciMLBase.ReturnCode.Terminated
+        @test last(sol.t) == stop
+        @test out.reg_val ≈ expected rtol = 1.0e-7
+        @test out.nfe == sol.stats.nf + local_step.stats.nf
+
+        hidden = NeuralODE(
+            LinearRegularizationRHS(), TSPAN, Tsit5();
+            regularize = :unbiased, tstops = [stop], callback,
+            dense = false, save_on = false, save_start = false, save_end = false, options...
+        )
+        hidden_st = initial_state(hidden)
+        hidden_sol, hidden_out = hidden(X, P, hidden_st)
+        @test isempty(hidden_sol.t)
+        @test hidden_out.reg_val == out.reg_val
+        hidden_dp = only(only(Zygote.gradient(q -> last(hidden(X, q, hidden_st)).reg_val, P)))
+        @test isfinite(hidden_dp) && !iszero(hidden_dp)
+    end
+
+    @testset "Owned task-local sampling RNG" begin
+        rng = Random.default_rng()
+        snapshot = copy(rng)
+        n = NeuralODE(
+            LinearRegularizationRHS(), TSPAN, Tsit5();
+            regularize = :unbiased, dt = 0.5, TOLERANCES...
+        )
+        st = Lux.initialstates(rng, n)
+        _, first_out = n(X, P, st)
+        _, second_out = n(X, P, st)
+        @test st.rng isa Xoshiro
+        @test first_out.reg_val == second_out.reg_val
+        @test first_out.rng == second_out.rng
+        @test copy(rng) == snapshot
+    end
+
+    @testset "Empty completed interval ($mode)" for mode in (:biased, :unbiased)
+        callback = DiscreteCallback(
+            (u, t, integrator) -> false, identity;
+            initialize = (c, u, t, integrator) -> SciMLBase.terminate!(integrator),
+            save_positions = (false, false)
+        )
+        n = NeuralODE(
+            LinearRegularizationRHS(), TSPAN, Tsit5();
+            regularize = mode, dt = 0.1, callback, TOLERANCES...
+        )
+        st = initial_state(n)
+        sol, out = n(X, P, st)
+        @test sol.retcode == SciMLBase.ReturnCode.Terminated
+        @test iszero(sol.stats.naccept)
+        @test iszero(out.reg_val)
+        @test out.rng == st.rng
+        @test out.nfe == sol.stats.nf
     end
 end
