@@ -294,5 +294,31 @@ end
             @test !iszero(grads[1].model)
             @test !iszero(grads[1].cell)
         end
+
+        # Regression test: the hidden state must carry over between steps.
+        @testset "memory" begin
+            odernn = ODERNN(ode_model, cell, Tsit5())
+            ps, st = Lux.setup(rng, odernn)
+            x = randn(rng, Float32, input_dim, seq_len, batch_size)
+            ts = collect(Float32, range(0, 1, length = seq_len))
+            x2 = copy(x)
+            x2[:, 2:(end - 1), :] .= randn(rng, Float32, input_dim, seq_len - 2, batch_size)
+            @test !(first(odernn((x, ts), ps, st)) ≈ first(odernn((x2, ts), ps, st)))
+
+            # With zero dynamics (`ode_model` maps 0 to 0 once its parameters are zeroed)
+            # the layer reduces to a plain recurrence over the cell, at every step.
+            odernn = ODERNN(ode_model, cell, Tsit5(); return_sequence = true)
+            ps = ComponentArray(ps)
+            ps.model .= 0
+            rnn = Recurrence(cell; return_sequence = true)
+            @test all(splat(≈), zip(first(odernn((x, ts), ps, st)), first(rnn(x, ps.cell, st.cell))))
+        end
+    end
+
+    @testset "time points must match inputs" begin
+        odernn = ODERNN(Chain(Dense(hidden_dim => hidden_dim)), RNNCell(input_dim => hidden_dim), Tsit5())
+        ps, st = Lux.setup(rng, odernn)
+        x = randn(rng, Float32, input_dim, seq_len, batch_size)
+        @test_throws ArgumentError odernn((x, zeros(Float32, seq_len - 1)), ps, st)
     end
 end

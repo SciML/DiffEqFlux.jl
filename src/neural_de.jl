@@ -583,9 +583,11 @@ with a recurrent neural network cell for processing sequential observations. Thi
 a variant of the ODE-RNN/ODE-LSTM architecture from [1, 2].
 
 The layer processes sequential data by:
-1. Initializing a hidden state from the first input using the RNN cell
-2. Solving a Neural ODE from the first to last time point to get continuous hidden dynamics
-3. At each time step, using the ODE-evolved hidden state with the RNN cell to process inputs
+1. Applying the RNN cell to the first input to obtain the initial hidden state
+2. Between consecutive time points, evolving the hidden state with the Neural ODE
+3. Applying the RNN cell to each subsequent input together with the evolved hidden state
+
+so that the hidden state at each step depends on every earlier input.
 
 Arguments:
 
@@ -664,28 +666,36 @@ end
 
 function (odernn::ODERNN)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps, st)
     xs = Lux.LuxOps.eachslice(x, odernn.ordering)
+    length(ts) == length(xs) || throw(
+        ArgumentError(
+            "ODERNN expects one time point per input, got $(length(ts)) times for " *
+                "$(length(xs)) inputs."
+        )
+    )
 
-    # Initialize with first input to get initial hidden state
-    x0 = first(xs)
-    (_, init_carry), st_cell = odernn.cell(x0, ps.cell, st.cell)
-    h0 = first(init_carry)
-
-    # Solve Neural ODE once from first to last time point
     model = StatefulLuxLayer{fixed_state_type(odernn.model)}(odernn.model, nothing, st.model)
     dudt(u, p, t) = model(u, p)
     ff = ODEFunction{false}(dudt; tgrad = basic_tgrad)
-    tspan = (first(ts), last(ts))
-    prob = ODEProblem{false}(ff, h0, tspan, ps.model)
-    sol = solve(
-        prob, odernn.args...;
-        saveat = ts,
-        sensealg = InterpolatingAdjoint(; autojacvec = ZygoteVJP()),
-        odernn.kwargs...
-    )
 
-    # Process sequence with RNN cell, using ODE solutions as hidden states
-    carry = init_carry
-    outputs = __odernn_loop(odernn, xs, sol, carry, ps, st_cell)
+    # Evolve the hidden state left by the cell at ts[i - 1] up to ts[i].
+    function evolve(h, i)
+        prob = ODEProblem{false}(ff, h, (ts[i - 1], ts[i]), ps.model)
+        sol = solve(
+            prob, odernn.args...;
+            sensealg = InterpolatingAdjoint(; autojacvec = ZygoteVJP()),
+            odernn.kwargs...,
+            saveat = (), save_everystep = false, save_start = false, save_end = true
+        )
+        return last(sol.u)
+    end
+
+    (out, carry), st_cell = odernn.cell(first(xs), ps.cell, st.cell)
+    init = (carry, st_cell, (out,))
+    _, st_cell, outputs = foldl(2:length(xs); init) do (carry, st_cell, outputs), i
+        carry = (evolve(first(carry), i), Base.tail(carry)...)
+        (out, carry), st_cell = odernn.cell((xs[i], carry), ps.cell, st_cell)
+        return (carry, st_cell, (outputs..., out))
+    end
 
     new_st = (; model = model.st, cell = st_cell)
 
@@ -694,21 +704,6 @@ function (odernn::ODERNN)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps,
     else
         return last(outputs), new_st
     end
-end
-
-function __odernn_loop(odernn, xs, sol, carry, ps, st_cell)
-    # Use foldl to accumulate outputs in a differentiable way
-    init = (carry, st_cell, ())
-    result = foldl(enumerate(xs); init = init) do (carry, st_cell, outputs), (i, x_i)
-        # Get ODE solution at this time point and update carry
-        ode_h = sol.u[i]
-        carry = (ode_h, Base.tail(carry)...)
-
-        # RNN cell processes input with ODE-evolved carry
-        (out, carry), st_cell = odernn.cell((x_i, carry), ps.cell, st_cell)
-        return (carry, st_cell, (outputs..., out))
-    end
-    return result[3]
 end
 
 """
