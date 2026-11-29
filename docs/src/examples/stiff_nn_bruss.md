@@ -27,6 +27,7 @@ First, we import the necessary Julia libraries. `OrdinaryDiffEq.jl` provides the
 
 ```@example stiff_bruss
 using OrdinaryDiffEq
+using OrdinaryDiffEqRosenbrock: Rodas5P
 using OrdinaryDiffEqSDIRK: KenCarp47, TRBDF2
 using LinearSolve
 using SciMLBase
@@ -51,6 +52,7 @@ const TEND      = FULL_RUN ? 12.0f0 : 2.0f0
 const MAXITERS  = FULL_RUN ? 200 : 20
 const RTOL_REF  = 1f-6
 const ATOL_REF  = 1f-6
+const FORCING_TIME = 1.1f0
 
 # -- Grid and Discretization --
 const xyd = range(0f0; step=1f0 / N, length=N)
@@ -63,20 +65,8 @@ const αdx2 = α / (dx*dx)
     return u[limit(i-1,N),j,k] + u[limit(i+1,N),j,k] +
            u[i,limit(j-1,N),k] + u[i,limit(j+1,N),k] - 4f0*u[i,j,k]
 end
-const cosine_field = repeat(
-    [cos(2f0 * Float32(π) * Float32(i-1) / N) for i in 1:N, j in 1:N, k in 1:1],
-    1, 1, 2,
-)
-const discrete_cosine_laplacian = 2f0 * (cos(2f0 * Float32(π) / N) - 1f0)
-for (i,j) in ((1,1), (cld(N,2), cld(N,2)))
-    for species in 1:2
-        measured_diffusion = αdx2 * periodic_laplacian(cosine_field, i, j, species, N)
-        expected_diffusion = αdx2 * discrete_cosine_laplacian * cosine_field[i,j,species]
-        @assert isapprox(measured_diffusion, expected_diffusion; rtol=8f-6, atol=8f-6)
-    end
-end
 @inline brusselator_f(x, y, t) =
-    (((x - 0.3f0)^2 + (y - 0.6f0)^2) <= 0.1f0^2) * (t >= 1.1f0) * 5.0f0
+    (((x - 0.3f0)^2 + (y - 0.6f0)^2) <= 0.1f0^2) * (t >= FORCING_TIME) * 5.0f0
 
 function init_u0(xyd)
     N = length(xyd)
@@ -117,7 +107,8 @@ end
 p_ref    = (3.4f0, 1.0f0, 10.0f0)
 prob_ref = ODEProblem(rhs_ref!, u0, (0.0f0, TEND), p_ref)
 sol_ref  = solve(prob_ref, KenCarp47(linsolve=LinearSolve.KrylovJL_GMRES());
-                    saveat=0.0f0:0.5f0:TEND, reltol=RTOL_REF, abstol=ATOL_REF)
+                    saveat=0.0f0:0.5f0:TEND, reltol=RTOL_REF, abstol=ATOL_REF,
+                    tstops=(FORCING_TIME,))
 @assert SciMLBase.successful_retcode(sol_ref)
 @assert sol_ref.t == collect(0.0f0:0.5f0:TEND)
 
@@ -211,6 +202,11 @@ const RESID_COUT = 0.7
 const A0         = 3.4
 const B0         = 0.8f0
 
+function residual_source(state, θ_vec)
+    ŷ, _ = model(state, θ_vec, ST)
+    return (clamp(ŷ[1], -RESID_COUT, RESID_COUT), clamp(ŷ[2], -RESID_COUT, RESID_COUT))
+end
+
 function rhs_ude!(du, u, θ_vec, t)
     Tz = eltype(u)
     @inbounds for I in CartesianIndices((N,N))
@@ -218,15 +214,14 @@ function rhs_ude!(du, u, θ_vec, t)
         u1 = u[i,j,1]; v1 = u[i,j,2]
         lap_u = periodic_laplacian(u, i, j, 1, N)
         lap_v = periodic_laplacian(u, i, j, 2, N)
-        ŷ, _ = model(Tz[u1, v1], θ_vec, ST)
         if RESIDUAL
             r1 = B0 + u1^2*v1 - (A0 + 1f0)*u1
             r2 = A0*u1 - u1^2*v1
-            δ1 = clamp(ŷ[1], -RESID_COUT, RESID_COUT)
-            δ2 = clamp(ŷ[2], -RESID_COUT, RESID_COUT)
+            δ1, δ2 = residual_source(Tz[u1, v1], θ_vec)
             du[i,j,1] = αdx2*lap_u + (r1 + δ1) + brusselator_f(x,y,t)
             du[i,j,2] = αdx2*lap_v + (r2 + δ2)
         else
+            ŷ, _ = model(Tz[u1, v1], θ_vec, ST)
             y1 = clamp(ŷ[1], -COUT, COUT); y2 = clamp(ŷ[2], -COUT, COUT)
             du[i,j,1] = αdx2*lap_u + y1 + brusselator_f(x,y,t)
             du[i,j,2] = αdx2*lap_v + y2
@@ -237,32 +232,36 @@ end
 
 prob_ude = ODEProblem(rhs_ude!, u0, (0.0f0, TEND), θ0)
 
-# Exercise the reference and UDE RHS stencils on the discrete cosine mode.
+# Exercise the reference and UDE RHS stencils on each axis's discrete cosine mode.
 # Subtract each known reaction/forcing term to isolate diffusion.
-stencil_du_ref = similar(cosine_field)
-stencil_du_ude = similar(cosine_field)
-rhs_ref!(stencil_du_ref, cosine_field, p_ref, 0.0f0)
-rhs_ude!(stencil_du_ude, cosine_field, zero.(θ0), 0.0f0)
-for (i,j) in ((1,1), (cld(N,2), cld(N,2))), species in 1:2
-    u1 = cosine_field[i,j,1]
-    v1 = cosine_field[i,j,2]
-    reaction_ref = species == 1 ? p_ref[2] + u1^2*v1 - (p_ref[1] + 1f0)*u1 +
-                                 brusselator_f(xyd[i], xyd[j], 0.0f0) :
-                                 p_ref[1]*u1 - u1^2*v1
-    reaction_ude = species == 1 ? B0 + u1^2*v1 - (A0 + 1f0)*u1 +
-                                 brusselator_f(xyd[i], xyd[j], 0.0f0) :
-                                 A0*u1 - u1^2*v1
-    expected_diffusion = αdx2 * discrete_cosine_laplacian * cosine_field[i,j,species]
-    tol = 32f0 * eps(Float32) * max(1f0, abs(expected_diffusion))
-    @assert isapprox(stencil_du_ref[i,j,species] - reaction_ref, expected_diffusion;
-                     rtol=32f0*eps(Float32), atol=tol)
-    @assert isapprox(stencil_du_ude[i,j,species] - reaction_ude, expected_diffusion;
-                     rtol=32f0*eps(Float32), atol=tol)
+for axis in 1:2
+    mode = [Float32(cospi(2 * (i - 1) / N)) for i in 1:N]
+    cosine_field = [mode[axis == 1 ? i : j] for i in 1:N, j in 1:N, species in 1:2]
+    # The unit-period eigenvalue uses h = 1/N independently of the RHS grid.
+    eigenvalue = -4 * α * N^2 * sinpi(1 / N)^2
+    stencil_du_ref = similar(cosine_field)
+    stencil_du_ude = similar(cosine_field)
+    rhs_ref!(stencil_du_ref, cosine_field, p_ref, 0.0f0)
+    rhs_ude!(stencil_du_ude, cosine_field, zero.(θ0), 0.0f0)
+    for (i, j) in ((1, 1), (N, N), (cld(N, 2), cld(N, 2))), species in 1:2
+        u1 = cosine_field[i,j,1]
+        v1 = cosine_field[i,j,2]
+        reaction_ref = species == 1 ? p_ref[2] + u1^2*v1 - (p_ref[1] + 1f0)*u1 :
+                                      p_ref[1]*u1 - u1^2*v1
+        reaction_ude = species == 1 ? B0 + u1^2*v1 - (A0 + 1f0)*u1 :
+                                      A0*u1 - u1^2*v1
+        expected_diffusion = eigenvalue * cosine_field[i,j,species]
+        measured_diffusion = αdx2 * periodic_laplacian(cosine_field, i, j, species, N)
+        tol = 32f0 * eps(Float32) * max(1f0, abs(expected_diffusion))
+        @assert isapprox(measured_diffusion, expected_diffusion; atol=tol, rtol=0)
+        @assert isapprox(stencil_du_ref[i,j,species] - reaction_ref, expected_diffusion; atol=tol, rtol=0)
+        @assert isapprox(stencil_du_ude[i,j,species] - reaction_ude, expected_diffusion; atol=tol, rtol=0)
+    end
 end
 ```
 
 ### 5. Training the UDE
-The baseline kinetics deliberately use `B0 = 0.8` while the reference uses `B = 1.0`, leaving a known `+0.2` contribution to the first species for the neural residual to learn. We train on the primary initial condition and evaluate on a distinct held-out initial condition. `AutoForwardDiff` differentiates through this reduced solve directly; this avoids relying on an adjoint gradient that must first agree with an independent reference.
+The baseline kinetics deliberately use `B0 = 0.8` while the reference uses `B = 1.0`, leaving a known `+0.2` contribution to the first species for the neural residual to learn. The training solve ends at the last training sample. The loss only scores successful solves that return all requested sample times. `AutoForwardDiff` differentiates through the training solve directly. To verify the seeded output-bias derivative, we compare it with central differences from a separate Float64 `Rodas5P` solve. Both solvers stop at the forcing jump. We refine the reference solver tolerances and the difference step before checking that the AD derivative agrees within 1% plus the observed reference refinement errors.
 
 ```@example stiff_bruss
 println("Stage 2/4: Set loss + optimizer …"); flush(stdout)
@@ -271,7 +270,7 @@ const FINAL_RTOL  = 1f-4
 const FINAL_ATOL  = 1f-4
 const FINAL_DTMAX = 0.1f0
 
-# ---- Zygote-safe constants used in loss ----
+const TRAIN_TOL = 1f-5
 const LAMBDA = 3e-3
 
 # Curriculum in time for training only
@@ -280,19 +279,28 @@ const TRAIN_IDX  = 1:clamp(ceil(Int, TRAIN_FRAC * length(ts)), 1, length(ts))
 const ts_train   = ts[TRAIN_IDX]
 const Yref_train = Yref[:,:,:,TRAIN_IDX]
 const W_WEIGHTS  = reshape(1 .+ collect(ts_train)./maximum(ts_train), 1,1,1,length(TRAIN_IDX))
+prob_train = remake(prob_ude; tspan=(first(prob_ude.tspan), last(ts_train)))
 
-function loss(θ_vec)
-    sol = solve(remake(prob_ude; p=θ_vec), TRBDF2(autodiff=AutoFiniteDiff());
-                saveat=ts_train, reltol=1f-4, abstol=1f-4,
-                save_everystep=false)
+function solve_training(θ_vec)
+    return solve(remake(prob_train; p=θ_vec), ALG_FINAL;
+                 saveat=ts_train, reltol=TRAIN_TOL, abstol=TRAIN_TOL,
+                 save_everystep=false, tstops=(FORCING_TIME,))
+end
+
+function training_score(sol, θ_vec)
+    if !SciMLBase.successful_retcode(sol) || sol.t != ts_train
+        return oftype(first(θ_vec), Inf)
+    end
     Y = Array(sol)
     if size(Y) != size(Yref_train)
-        return Inf32
+        return oftype(first(θ_vec), Inf)
     end
     data_mse = sum(abs2, (Y .- Yref_train) .* W_WEIGHTS) / length(Yref_train)
     reg = LAMBDA * sum(abs2, θ_vec)
     return data_mse + reg
 end
+
+loss(θ_vec) = training_score(solve_training(θ_vec), θ_vec)
 
 # Check the optimizer's output-bias direction against tolerance-refined
 # central differences on the same seeded reduced solve.
@@ -302,13 +310,31 @@ const bias_direction = zero.(θ0)
 bias_direction.U.layer_2.bias[1] = 1f0
 output_bias(value) = loss(θ0 .+ (value - bias0) .* bias_direction)
 grad_ad = ForwardDiff.derivative(output_bias, bias0)
-hs = (2f-2, 1f-2, 5f-3)
-grad_fd = [(output_bias(bias0 + h) - output_bias(bias0 - h)) / (2h) for h in hs]
-fd_error = abs(grad_fd[end] - grad_fd[end-1])
-@assert fd_error > 0f0
-grad_tol = 4f0 * fd_error
-@assert abs(grad_ad - grad_fd[end]) <= grad_tol
-println("Output-bias directional derivative: AD=$grad_ad central=$grad_fd tolerance=$grad_tol")
+
+θ64 = Float64.(θ0)
+prob_gradient_ref = remake(prob_train; u0=Float64.(u0), p=θ64, tspan=Float64.(prob_train.tspan))
+function reference_loss(offset, tolerance)
+    θ = θ64 .+ offset .* bias_direction
+    sol = solve(remake(prob_gradient_ref; p=θ), Rodas5P(autodiff=AutoFiniteDiff());
+                saveat=Float64.(ts_train), reltol=tolerance, abstol=tolerance,
+                save_everystep=false, tstops=(Float64(FORCING_TIME),))
+    @assert SciMLBase.successful_retcode(sol)
+    return training_score(sol, θ)
+end
+
+hs = (2e-3, 1e-3, 5e-4)
+central_difference(h, tolerance) =
+    (reference_loss(h, tolerance) - reference_loss(-h, tolerance)) / (2h)
+grad_fd = [central_difference(h, 1e-9) for h in hs]
+grad_fd_loose = central_difference(last(hs), 1e-7)
+grad_reference = last(grad_fd)
+step_error = maximum(abs, diff(grad_fd))
+solver_error = abs(grad_reference - grad_fd_loose)
+fd_budget = 5e-4 * abs(grad_reference)
+@assert step_error <= fd_budget && solver_error <= fd_budget
+grad_tol = 0.01 * abs(grad_reference) + step_error + solver_error
+@assert abs(grad_ad - grad_reference) <= grad_tol
+println("Output-bias directional derivative: AD=$grad_ad FD(1e-7)=$grad_fd_loose FD(1e-9)=$grad_fd budget=$grad_tol")
 
 optf    = OptimizationFunction((θ, _)->loss(θ), AutoForwardDiff())
 optprob = OptimizationProblem(optf, θ0)
@@ -350,7 +376,7 @@ solopt = train_with_schedule()
 ### 6. Evaluation and Visualization
 Finally, we evaluate the optimized UDE against reference data from a held-out initial condition and compare the spatial fields for both species:
 
-The four heatmaps compare both species from the reference and learned solutions at the final time on the held-out initial condition. The printed relative squared field errors include every spatial node and both species. If training succeeds, the held-out error should improve over the zero-residual baseline, and the learned first-species residual should recover the missing `+0.2` at representative states.
+The four heatmaps compare both species from the reference and learned solutions at the final time on the held-out initial condition. The relative squared field error includes every spatial node and both species across the full horizon. Training should improve that error over the zero-residual baseline. We also check the source applied by the UDE at representative states sampled from the held-out reference. The first-species source should be within 0.12 of the missing contribution and the second-species source within 0.10 of zero.
 
 ```@example stiff_bruss
 println("\nStage 4/4: Final evaluation …"); flush(stdout)
@@ -360,7 +386,7 @@ t_start = time()
 
 sol_ude_final = solve(remake(prob_ude; p=θ★), ALG_FINAL;
           saveat=ts, reltol=FINAL_RTOL, abstol=FINAL_ATOL,
-          save_everystep=false, dtmax=FINAL_DTMAX)
+          save_everystep=false, dtmax=FINAL_DTMAX, tstops=(FORCING_TIME,))
 
 println("  Final solve retcode = ", sol_ude_final.retcode)
 println("  Saved points = ", length(sol_ude_final.t))
@@ -369,31 +395,48 @@ println("  Final solve wall time = $(round(time()-t_start; digits=3)) s")
 u0_holdout = init_u0(xyd) .* reshape(Float32[0.85, 1.1], 1, 1, 2)
 prob_holdout = ODEProblem(rhs_ref!, u0_holdout, (0.0f0, TEND), p_ref)
 sol_ref_holdout = solve(prob_holdout, KenCarp47(linsolve=LinearSolve.KrylovJL_GMRES());
-    saveat=ts, reltol=RTOL_REF, abstol=ATOL_REF)
+    saveat=ts, reltol=RTOL_REF, abstol=ATOL_REF, tstops=(FORCING_TIME,))
 @assert SciMLBase.successful_retcode(sol_ref_holdout)
 prob_ude_holdout = ODEProblem(rhs_ude!, u0_holdout, (0.0f0, TEND), θ0)
 θzero = zero.(θ0)
-sol_ude_holdout_zero = solve(remake(prob_ude_holdout; p=θzero), ALG_FINAL; saveat=ts,
-    reltol=FINAL_RTOL, abstol=FINAL_ATOL, dtmax=FINAL_DTMAX)
-sol_ude_holdout = solve(remake(prob_ude_holdout; p=θ★), ALG_FINAL; saveat=ts,
-    reltol=FINAL_RTOL, abstol=FINAL_ATOL, dtmax=FINAL_DTMAX)
+function solve_heldout(θ)
+    return solve(remake(prob_ude_holdout; p=θ), ALG_FINAL; saveat=ts,
+                 reltol=FINAL_RTOL, abstol=FINAL_ATOL, dtmax=FINAL_DTMAX, tstops=(FORCING_TIME,))
+end
+sol_ude_holdout_zero = solve_heldout(θzero)
+sol_ude_holdout = solve_heldout(θ★)
 @assert SciMLBase.successful_retcode(sol_ude_final)
 @assert SciMLBase.successful_retcode(sol_ude_holdout_zero)
 @assert SciMLBase.successful_retcode(sol_ude_holdout)
 @assert sol_ude_final.t == ts && sol_ref_holdout.t == ts && sol_ude_holdout.t == ts
+@assert sol_ude_holdout_zero.t == ts
 heldout_error(sol) = sum(abs2, Array(sol) .- Array(sol_ref_holdout)) / sum(abs2, Array(sol_ref_holdout))
 zero_error = heldout_error(sol_ude_holdout_zero)
 trained_error = heldout_error(sol_ude_holdout)
 @assert trained_error < zero_error
 println("done. Held-out relative squared field error: zero=$zero_error trained=$trained_error")
 
-representative_states = (Float32[1, 1], Float32[2, 0.5], Float32[0.5, 2])
-correction = [model(state, θ★, ST)[1][1] for state in representative_states]
-@assert all(isapprox.(correction, 0.2f0; atol=0.12f0))
-println("Recovered first-species correction at representative states: ", correction)
+reference_holdout = Array(sol_ref_holdout)
+representative_states = (
+    reference_holdout[1,1,:,2],
+    reference_holdout[cld(N,2),cld(N,2),:,end-1],
+    reference_holdout[N,N,:,end],
+)
+expected_source = (p_ref[2] - B0, 0f0)
+source_atol = (0.12f0, 0.10f0)
+probe_states = (Float32[1, 1], Float32[2, 0.5], Float32[0.5, 2])
+@assert all(
+    abs(residual_source(state, θ★)[1] - expected_source[1]) <= source_atol[1]
+    for state in probe_states
+)
+recovers_source(sources) = all(
+    all(abs.(source .- expected_source) .<= source_atol) for source in sources
+)
+correction = [residual_source(state, θ★) for state in representative_states]
+@assert recovers_source(correction) "Expected source $expected_source, recovered $correction"
+println("Recovered source corrections at representative states: ", correction)
 
 learned_holdout = Array(sol_ude_holdout)
-reference_holdout = Array(sol_ref_holdout)
 fields = Any[]
 for species in 1:2
     push!(fields, heatmap(xyd, xyd, reference_holdout[:,:,species,end],
