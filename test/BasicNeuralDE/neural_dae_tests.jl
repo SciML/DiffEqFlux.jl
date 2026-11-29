@@ -1,5 +1,8 @@
 using DiffEqFlux, Lux, ComponentArrays, Zygote, Optimization, OptimizationOptimJL,
     OrdinaryDiffEq, Random, Test
+using Optim: BFGS
+using OrdinaryDiffEqRosenbrock: Rodas5
+using OrdinaryDiffEqBDF: DFBDF, DImplicitEuler
 
 @testset "Neural DAE" begin
     # A desired MWE for now, not a test yet.
