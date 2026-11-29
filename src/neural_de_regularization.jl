@@ -88,16 +88,19 @@ function (reservoir::ReservoirState)(integrator)
     if reservoir.count == 1 || rand(reservoir.rng, 1:reservoir.count) == 1
         reservoir.sample = (integrator.tprev, copy(integrator.uprev))
     end
-    # Report a storage-only callback so the adjoint records no event to replay.
-    SciMLBase.derivative_discontinuity!(integrator, false)
     return nothing
 end
 
 function regularization_callback(mode, rng)
     observer = regularization_observer(mode, rng)
+    function observe(u, t, integrator)
+        # A true discrete condition triggers solver save bookkeeping before the affect.
+        # Store only the sample here so user callbacks control their own save positions.
+        t != integrator.tprev && observer(integrator)
+        return false
+    end
     callback = SciMLBase.DiscreteCallback(
-        (u, t, integrator) -> t != integrator.tprev,
-        observer;
+        observe, identity;
         save_positions = (false, false),
     )
     return observer, callback
@@ -127,7 +130,6 @@ function (observer::UnbiasedSample)(integrator)
         treg == t && (treg = tdir > 0 ? prevfloat(t) : nextfloat(t))
         observer.sample = (treg, copy(integrator(treg)))
     end
-    SciMLBase.derivative_discontinuity!(integrator, false)
     return nothing
 end
 

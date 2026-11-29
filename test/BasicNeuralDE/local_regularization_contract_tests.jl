@@ -315,6 +315,25 @@ ordinary_dispatch(::NeuralODE{LinearRegularizationRHS}) = :specialized
         @test copy(rng) == snapshot
     end
 
+    @testset "User callback save positions ($mode)" for mode in (:biased, :unbiased)
+        tstop = 0.4
+        callback = DiscreteCallback(
+            (u, t, integrator) -> t == tstop, integrator -> (integrator.u .*= 2);
+            save_positions = (true, true)
+        )
+        span = (0.0, 0.5)
+        options = (; dt = tstop, tstops = [tstop], callback, dense = false, TOLERANCES...)
+        reference = solve(
+            ODEProblem((u, p, t) -> only(p) .* u, X, span, P), Tsit5(); options...
+        )
+        n = NeuralODE(LinearRegularizationRHS(), span, Tsit5(); regularize = mode, options...)
+        sol, out = n(X, P, initial_state(n))
+        @test count(==(tstop), sol.t) == 2
+        @test sol.t == reference.t
+        @test sol.u == reference.u
+        @test out.reg_val > 0
+    end
+
     @testset "Empty completed interval ($mode)" for mode in (:biased, :unbiased)
         callback = DiscreteCallback(
             (u, t, integrator) -> false, identity;
