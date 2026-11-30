@@ -583,9 +583,11 @@ with a recurrent neural network cell for processing sequential observations. Thi
 a variant of the ODE-RNN/ODE-LSTM architecture from [1, 2].
 
 The layer processes sequential data by:
-1. Initializing a hidden state from the first input using the RNN cell
-2. Solving a Neural ODE from the first to last time point to get continuous hidden dynamics
-3. At each time step, using the ODE-evolved hidden state with the RNN cell to process inputs
+1. Applying the RNN cell to the first input to obtain the initial hidden state
+2. Between consecutive time points, evolving the hidden state with the Neural ODE
+3. Applying the RNN cell to each subsequent input together with the evolved hidden state
+
+so that the hidden state at each step depends on every earlier input.
 
 Arguments:
 
@@ -595,11 +597,12 @@ Arguments:
     processes inputs at each time step.
   - `args`: Additional positional arguments passed to the ODE solver.
   - `ordering`: The time series data batch ordering. Defaults to `BatchLastIndex()`.
-  - `return_sequence`: If `true`, returns outputs at all time steps. If `false`, returns
-    only the final output. Defaults to `false`.
+  - `return_sequence`: If `true`, returns a `Tuple` of the outputs at all time steps. If
+    `false`, returns only the final output. Defaults to `false`.
   - `sensealg`: The choice of differentiation algorithm used in the backpropagation.
     Defaults to `InterpolatingAdjoint(; autojacvec = ZygoteVJP())`.
-  - `kwargs`: Additional keyword arguments splatted to the ODE solver.
+  - `kwargs`: Additional keyword arguments splatted to the ODE solver. Each solve between
+    two time points must reach its end point, otherwise an error is thrown.
 
 The forward pass takes a tuple `(x, ts)` where:
   - `x`: Input array of shape `(input_dim, seq_len, batch)` with `BatchLastIndex()` ordering
@@ -664,51 +667,62 @@ end
 
 function (odernn::ODERNN)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps, st)
     xs = Lux.LuxOps.eachslice(x, odernn.ordering)
+    length(ts) == length(xs) || throw(
+        ArgumentError(
+            "ODERNN expects one time point per input, got $(length(ts)) times for " *
+                "$(length(xs)) inputs."
+        )
+    )
 
-    # Initialize with first input to get initial hidden state
-    x0 = first(xs)
-    (_, init_carry), st_cell = odernn.cell(x0, ps.cell, st.cell)
-    h0 = first(init_carry)
-
-    # Solve Neural ODE once from first to last time point
     model = StatefulLuxLayer{fixed_state_type(odernn.model)}(odernn.model, nothing, st.model)
     dudt(u, p, t) = model(u, p)
     ff = ODEFunction{false}(dudt; tgrad = basic_tgrad)
-    tspan = (first(ts), last(ts))
-    prob = ODEProblem{false}(ff, h0, tspan, ps.model)
-    sol = solve(
-        prob, odernn.args...;
-        saveat = ts,
-        sensealg = InterpolatingAdjoint(; autojacvec = ZygoteVJP()),
-        odernn.kwargs...
-    )
 
-    # Process sequence with RNN cell, using ODE solutions as hidden states
-    carry = init_carry
-    outputs = __odernn_loop(odernn, xs, sol, carry, ps, st_cell)
+    # Evolve the hidden state left by the cell at observation i - 1 up to observation i.
+    t0 = firstindex(ts)
+    function evolve(h, i)
+        tspan = (ts[t0 + i - 2], ts[t0 + i - 1])
+        prob = ODEProblem{false}(ff, h, tspan, ps.model)
+        sol = solve(
+            prob, odernn.args...;
+            sensealg = InterpolatingAdjoint(; autojacvec = ZygoteVJP()),
+            odernn.kwargs...,
+            saveat = (), save_everystep = false, save_start = false, save_end = true
+        )
+        CRC.@ignore_derivatives __check_odernn_solve(sol, prob.tspan)
+        return last(sol.u)
+    end
+
+    # The outputs are collected in a vector rather than a growing tuple, so that the
+    # state of the fold keeps one type and Zygote can store it across steps.
+    (out, carry), st_cell = odernn.cell(first(xs), ps.cell, st.cell)
+    init = (carry, st_cell, [out])
+    _, st_cell, outputs = foldl(2:length(xs); init) do (carry, st_cell, outputs), i
+        carry = (evolve(first(carry), i), Base.tail(carry)...)
+        (out, carry), st_cell = odernn.cell((xs[i], carry), ps.cell, st_cell)
+        return (carry, st_cell, vcat(outputs, [out]))
+    end
 
     new_st = (; model = model.st, cell = st_cell)
 
     if known(odernn.return_sequence)
-        return outputs, new_st
+        return Tuple(outputs), new_st
     else
         return last(outputs), new_st
     end
 end
 
-function __odernn_loop(odernn, xs, sol, carry, ps, st_cell)
-    # Use foldl to accumulate outputs in a differentiable way
-    init = (carry, st_cell, ())
-    result = foldl(enumerate(xs); init = init) do (carry, st_cell, outputs), (i, x_i)
-        # Get ODE solution at this time point and update carry
-        ode_h = sol.u[i]
-        carry = (ode_h, Base.tail(carry)...)
-
-        # RNN cell processes input with ODE-evolved carry
-        (out, carry), st_cell = odernn.cell((x_i, carry), ps.cell, st_cell)
-        return (carry, st_cell, (outputs..., out))
+function __check_odernn_solve(sol, tspan)
+    if !SciMLBase.successful_retcode(sol) || isempty(sol.t) || last(sol.t) != last(tspan)
+        reached = isempty(sol.t) ? "no saved point" : "t = $(last(sol.t))"
+        throw(
+            ErrorException(
+                "ODERNN: the solve on $tspan stopped at $reached with retcode " *
+                    "$(sol.retcode)."
+            )
+        )
     end
-    return result[3]
+    return nothing
 end
 
 """

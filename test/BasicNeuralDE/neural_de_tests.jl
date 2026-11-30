@@ -240,6 +240,23 @@ end
     @test first(layer(r, ps, st))[:, :, :, 1] == r[:, :, 1, :]
 end
 
+# Fixtures for ODERNN checks against closed-form solutions: the cell adds its input to the
+# hidden state, and the dynamics are dh/dt = 0.7h.
+struct AdditiveCell <: Lux.AbstractLuxLayer end
+(::AdditiveCell)(x::AbstractArray, ps, st) = ((x, (x,)), st)
+(::AdditiveCell)((x, (h,))::Tuple, ps, st) = ((h .+ x, (h .+ x,)), st)
+
+struct LinearGrowth <: Lux.AbstractLuxLayer end
+(::LinearGrowth)(h, ps, st) = (0.7 .* h, st)
+
+# A vector whose indices start at 0.
+struct ZeroBasedVector{T} <: AbstractVector{T}
+    v::Vector{T}
+end
+Base.size(z::ZeroBasedVector) = size(z.v)
+Base.axes(z::ZeroBasedVector) = (Base.IdentityUnitRange(0:(length(z.v) - 1)),)
+Base.getindex(z::ZeroBasedVector, i::Int) = z.v[i + 1]
+
 @testset "ODERNN" begin
     rng = Xoshiro(0)
 
@@ -273,6 +290,7 @@ end
             output, st2 = odernn((x, ts), ps, st)
 
             if return_seq
+                @test output isa Tuple
                 @test length(output) == seq_len
                 @test all(o -> size(o) == (hidden_dim, batch_size), output)
             else
@@ -294,5 +312,68 @@ end
             @test !iszero(grads[1].model)
             @test !iszero(grads[1].cell)
         end
+
+        # Regression test: the hidden state must carry over between steps.
+        @testset "memory" begin
+            odernn = ODERNN(ode_model, cell, Tsit5())
+            ps, st = Lux.setup(rng, odernn)
+            x = randn(rng, Float32, input_dim, seq_len, batch_size)
+            ts = collect(Float32, range(0, 1, length = seq_len))
+            x2 = copy(x)
+            x2[:, 2:(end - 1), :] .= randn(rng, Float32, input_dim, seq_len - 2, batch_size)
+            @test !(first(odernn((x, ts), ps, st)) ≈ first(odernn((x2, ts), ps, st)))
+
+            # With zero dynamics (`ode_model` maps 0 to 0 once its parameters are zeroed)
+            # the layer reduces to a plain recurrence over the cell, at every step.
+            odernn = ODERNN(ode_model, cell, Tsit5(); return_sequence = true)
+            ps = ComponentArray(ps)
+            ps.model .= 0
+            rnn = Recurrence(cell; return_sequence = true)
+            out, ref = first(odernn((x, ts), ps, st)), first(rnn(x, ps.cell, st.cell))
+            @test length(out) == length(ref) == seq_len
+            @test all(splat(≈), zip(out, ref))
+        end
+    end
+
+    @testset "time points must match inputs" begin
+        odernn = ODERNN(Chain(Dense(hidden_dim => hidden_dim)), RNNCell(input_dim => hidden_dim), Tsit5())
+        ps, st = Lux.setup(rng, odernn)
+        x = randn(rng, Float32, input_dim, seq_len, batch_size)
+        @test_throws ArgumentError odernn((x, zeros(Float32, seq_len - 1)), ps, st)
+    end
+
+    @testset "incomplete solves throw" begin
+        x = randn(rng, Float32, input_dim, seq_len, batch_size)
+        ts = collect(Float32, range(0, 1, length = seq_len))
+        stop = DiscreteCallback((u, t, integrator) -> true, terminate!)
+        # Each interval needs several fixed steps, so both solves stop early.
+        @testset "$name" for (name, kw) in (
+                ("maxiters", (; maxiters = 1)), ("callback", (; callback = stop)),
+            )
+            odernn = ODERNN(
+                Chain(Dense(hidden_dim => hidden_dim)), RNNCell(input_dim => hidden_dim),
+                Tsit5(); dt = 0.01f0, adaptive = false, kw...
+            )
+            ps, st = Lux.setup(rng, odernn)
+            @test_throws ErrorException odernn((x, ts), ps, st)
+        end
+    end
+
+    @testset "closed form" begin
+        odernn = ODERNN(
+            LinearGrowth(), AdditiveCell(), Tsit5();
+            return_sequence = true, abstol = 1.0e-12, reltol = 1.0e-12
+        )
+        ps, st = Lux.setup(rng, odernn)
+        x = reshape([2.0, 3.0, 5.0], 1, 3, 1)
+        expected = (2, 3 + 2exp(0.07), 5 + 3exp(0.63) + 2exp(0.7))
+
+        # The rational time is promoted to Float64 by `ODEProblem`.
+        out = first(odernn((x, Real[0.0, 1 // 10, 1.0]), ps, st))
+        @test out isa Tuple && length(out) == 3
+        @test all(only.(out) .≈ expected)
+
+        ts = [0.0, 0.1, 1.0]
+        @test first(odernn((x, ZeroBasedVector(ts)), ps, st)) == first(odernn((x, ts), ps, st))
     end
 end
