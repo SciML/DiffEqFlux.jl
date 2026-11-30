@@ -244,3 +244,90 @@ end
     @test reduce(hcat, last.(stages)) ≈ reduce(hcat, last.(solver_stages))
     @test replay ≈ OrdinaryDiffEqCore.get_EEst(probe)
 end
+
+@testset "Initial state override and sampling ($mode)" for mode in (:biased, :unbiased)
+    x = [4.0]
+    steps = (; dt = 0.3, dtmax = 0.3, TOLERANCES...)
+    options = (; regularize = mode, time_conditioned = true, steps...)
+    model = LinearTimeModel()
+    direct = NeuralODE(model, TSPAN, Tsit5(); options...)
+    overridden = NeuralODE(model, TSPAN, Tsit5(); options..., u0 = x)
+    st = Lux.initialstates(Xoshiro(83), direct)
+    sol, out = overridden(X, P, st)
+    direct_sol, direct_out = direct(x, P, st)
+    reference = solve(ODEProblem(linear_rhs, x, TSPAN, P), Tsit5(); steps...)
+    @test reference.t == [0.0, 0.3, 0.5]
+    @test sol.t == direct_sol.t == reference.t
+    @test sol.u == direct_sol.u == reference.u
+    @test only(last(sol.u)) ≈ 4exp(0.5) rtol = 2.0e-6
+
+    rng = Xoshiro(83)
+    t, u = if mode === :biased
+        @test rand(rng, 1:2) == 1
+        reference.t[2], reference.u[2]
+    else
+        first_draw, second_draw = rand(rng, Float64), rand(rng, Float64)
+        # The longer first interval retains the sample. Equal weights would replace it.
+        @test 0.5 < second_draw < 0.3 / 0.5
+        t = 0.3 * first_draw
+        t, reference(t)
+    end
+    expected, _ = solver_penalty(probe(P, u, (t, last(TSPAN)); steps...))
+    @test direct_out.reg_val ≈ expected rtol = 1.0e-8
+    @test out.reg_val == direct_out.reg_val
+end
+
+@testset "Parameter override ($mode)" for mode in (:biased, :unbiased)
+    options = (; regularize = mode, time_conditioned = true, dt = 0.5, TOLERANCES...)
+    direct = NeuralODE(LinearTimeModel(), TSPAN, Tsit5(); options...)
+    overridden = NeuralODE(LinearTimeModel(), TSPAN, Tsit5(); options..., p = [1.0])
+    st = Lux.initialstates(Xoshiro(123), direct)
+    q = [2.0]
+    sol, out = overridden(X, q, st)
+    @test out.reg_val == last(direct(X, [1.0], st)).reg_val > 0
+    @test only(last(sol.u)) ≈ 2exp(0.5) rtol = 2.0e-6
+    t = mode === :biased ? first(TSPAN) : last(TSPAN) * rand(Xoshiro(123), Float64)
+    reference = solve(ODEProblem(linear_rhs, X, TSPAN, [1.0]), Tsit5(); dt = 0.5, TOLERANCES...)
+    expected, _ = solver_penalty(probe([1.0], reference(t), (t, last(TSPAN)); dt = 0.5, TOLERANCES...))
+    @test out.reg_val ≈ expected rtol = 1.0e-8
+
+    penalty(p) = last(overridden(X, p, st)).reg_val
+    h = 1.0e-5
+    fd = (penalty(q .+ h) - penalty(q .- h)) / (2h)
+    @test iszero(fd)
+    ad = only(Zygote.gradient(penalty, q))
+    @test only(something(ad, zero(q))) == fd
+end
+
+@testset "Penalty with every save flag disabled ($mode)" for mode in (:biased, :unbiased)
+    options = (; regularize = mode, time_conditioned = true, dt = 0.5, TOLERANCES...)
+    no_saves = (; save_everystep = false, save_start = false, save_end = false)
+    model = LinearTimeModel()
+    n = NeuralODE(model, TSPAN, Tsit5(); options..., no_saves...)
+    st = Lux.initialstates(Xoshiro(123), n)
+    sol, out = n(X, P, st)
+    @test isempty(sol.t) && isempty(sol.u)
+    @test sol.stats.naccept == 1 && iszero(sol.stats.nreject)
+
+    t, u = if mode === :biased
+        first(TSPAN), X
+    else
+        t = last(TSPAN) * rand(Xoshiro(123), Float64)
+        reference = solve(ODEProblem(linear_rhs, X, TSPAN, P), Tsit5(); dt = 0.5, TOLERANCES...)
+        t, reference(t)
+    end
+    expected, dt = solver_penalty(probe(P, u, (t, last(TSPAN)); dt = 0.5, TOLERANCES...))
+    @test out.reg_val ≈ expected rtol = 1.0e-8
+    fd = centered_penalty_difference(P, u, t, dt; TOLERANCES...)
+    @test !iszero(fd)
+    ad = only(only(Zygote.gradient(p -> last(n(X, p, st)).reg_val, P)))
+    @test ad ≈ fd rtol = 2.0e-4
+
+    # A saveat request still carries a differentiable trajectory with the flags off.
+    saved = NeuralODE(model, TSPAN, Tsit5(); options..., no_saves..., dt = 0.25, saveat = [0.25])
+    saved_sol, _ = saved(X, P, st)
+    @test saved_sol.t == [0.25]
+    @test only(only(saved_sol.u)) ≈ 2exp(0.25) rtol = 2.0e-6
+    derivative = only(only(Zygote.gradient(p -> only(only(first(saved(X, p, st)).u)), P)))
+    @test derivative ≈ 0.5exp(0.25) rtol = 1.0e-4
+end
