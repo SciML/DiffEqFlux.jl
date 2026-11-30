@@ -22,9 +22,13 @@ Static = "aedffcd0-7271-4cad-89d0-dc628f76c6d3"
 
 [weakdeps]
 DataInterpolations = "82cc6244-b520-54b8-b5a6-8a565e85f1d0"
+DiffEqBase = "2b5f629d-d688-5b77-993f-72d75c75574e"
+OrdinaryDiffEqCore = "bbf590c4-e513-4bbe-9b18-05decba2e5d8"
+OrdinaryDiffEqTsit5 = "b1df2697-797e-41e3-8120-5422d3b24e4a"
 
 [extensions]
 DiffEqFluxDataInterpolationsExt = "DataInterpolations"
+DiffEqFluxOrdinaryDiffEqTsit5Ext = ["DiffEqBase", "OrdinaryDiffEqCore", "OrdinaryDiffEqTsit5"]
 
 [compat]
 ADTypes = "1.22.3"
@@ -36,6 +40,7 @@ ComponentArrays = "0.15.37"
 ConcreteStructs = "0.2.3"
 DataInterpolations = "9.0, 10.1"
 DelayDiffEq = "6.2.0"
+DiffEqBase = "7"
 DiffEqCallbacks = "4.17"
 Distances = "0.10.11"
 Distributed = "1.10"
@@ -56,10 +61,12 @@ OptimizationOptimJL = "0.4.14"
 OptimizationOptimisers = "0.3.21"
 OrdinaryDiffEq = "7"
 OrdinaryDiffEqBDF = "2.1.1"
+OrdinaryDiffEqCore = "4"
 OrdinaryDiffEqFIRK = "2"
 OrdinaryDiffEqRosenbrock = "2"
 OrdinaryDiffEqSDIRK = "2"
 OrdinaryDiffEqStabilizedRK = "2"
+OrdinaryDiffEqTsit5 = "2"
 PrecompileTools = "1.2.1"
 Printf = "1.10"
 Random = "1.10"
@@ -72,6 +79,7 @@ Static = "1.1.1"
 Statistics = "1.10"
 StochasticDiffEq = "7"
 Test = "1.10"
+Unitful = "1"
 Zygote = "0.7.10"
 julia = "1.10"
 
@@ -100,6 +108,7 @@ OrdinaryDiffEqFIRK = "5960d6e9-dd7a-4743-88e7-cf307b64f125"
 OrdinaryDiffEqRosenbrock = "43230ef6-c299-4910-a778-202eb28ce4ce"
 OrdinaryDiffEqSDIRK = "2d112036-d095-4a1e-ab9a-08536f3ecdbf"
 OrdinaryDiffEqStabilizedRK = "358294b1-0aab-51c3-aafe-ad5ab194a2ad"
+OrdinaryDiffEqTsit5 = "b1df2697-797e-41e3-8120-5422d3b24e4a"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 SafeTestsets = "1bc83da4-3b8d-516f-aca4-4fe02f6d838f"
@@ -107,7 +116,8 @@ SciMLTesting = "09d9d899-5365-40a9-917a-5f67fddea283"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 StochasticDiffEq = "789caeaf-c7a9-5a7d-9973-96adeb23e2a0"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 Zygote = "e88e6eb3-aa80-5325-afca-941959d7151f"
 
 [targets]
-test = ["Aqua", "BenchmarkTools", "ComponentArrays", "DataInterpolations", "DelayDiffEq", "DiffEqCallbacks", "Distances", "Distributed", "DistributionsAD", "ForwardDiff", "Flux", "NNlib", "OneHotArrays", "Optim", "Optimisers", "Optimization", "OptimizationOptimJL", "OptimizationOptimisers", "OrdinaryDiffEq", "OrdinaryDiffEqBDF", "OrdinaryDiffEqFIRK", "OrdinaryDiffEqRosenbrock", "OrdinaryDiffEqSDIRK", "OrdinaryDiffEqStabilizedRK", "Printf", "Random", "SafeTestsets", "SciMLTesting", "Statistics", "StochasticDiffEq", "Test", "Zygote"]
+test = ["Aqua", "BenchmarkTools", "ComponentArrays", "DataInterpolations", "DelayDiffEq", "DiffEqCallbacks", "Distances", "Distributed", "DistributionsAD", "ForwardDiff", "Flux", "NNlib", "OneHotArrays", "Optim", "Optimisers", "Optimization", "OptimizationOptimJL", "OptimizationOptimisers", "OrdinaryDiffEq", "OrdinaryDiffEqBDF", "OrdinaryDiffEqFIRK", "OrdinaryDiffEqRosenbrock", "OrdinaryDiffEqSDIRK", "OrdinaryDiffEqStabilizedRK", "OrdinaryDiffEqTsit5", "Printf", "Random", "SafeTestsets", "SciMLTesting", "Statistics", "StochasticDiffEq", "Test", "Unitful", "Zygote"]

@@ -66,7 +66,8 @@ basic_tgrad(u, p, t) = zero(u)
 basic_dde_tgrad(u, h, p, t) = zero(u)
 
 """
-    NeuralODE(model, tspan, alg = nothing, args...; kwargs...)
+    NeuralODE(model, tspan, alg = nothing, args...;
+        regularize = nothing, time_conditioned = false, kwargs...)
 
 Constructs a continuous-time recurrent neural network, also known as a neural
 ordinary differential equation (neural ODE), with a fast gradient calculation
@@ -85,6 +86,16 @@ derivatives of the loss backwards in time.
     Defaults to an adjoint method. See
     the [Local Sensitivity Analysis](https://docs.sciml.ai/SciMLSensitivity/stable/)
     documentation for more details.
+  - `time_conditioned`: Pass `(u, t)` to the model when `true`. The default passes `u`.
+  - `regularize`: Use `nothing` for the ordinary layer, `:none` to expose a zero
+    penalty, or `:unbiased` and `:biased` for local error regularization. Training with
+    either sampling mode requires adaptive `Tsit5()` and a Lux RHS with an empty
+    state tree whose value depends only on its inputs and parameters. The ODE state
+    must be unitless. The unbiased mode samples uniformly over the time interval
+    the solver traversed, including when a callback terminates the solve early. The
+    biased mode samples uniformly among accepted-step starts. Both modes return
+    a zero penalty in `Lux.testmode` or when a callback terminates the solve before
+    any step is accepted.
   - `kwargs`: Additional arguments splatted to the ODE solver. See the
     [Common Solver Arguments](https://docs.sciml.ai/DiffEqDocs/stable/basics/common_solver_opts/)
     documentation for more details.
@@ -100,6 +111,23 @@ derivatives of the loss backwards in time.
 
 A [`NeuralDELayer`](@ref). Calling the layer as `node(x, ps, st)` returns
 `(sol, new_state)`, where `sol` is the SciML ODE solution.
+
+With an explicit regularization mode, the state contains the model state
+`model`, the function evaluation count `nfe`, the local penalty `reg_val`,
+the sampling `rng`, and the `training` flag. In training, `nfe` includes the
+forward solve and the local probe, including initialization. Add `reg_val` to
+the training loss with the desired weight. Its Zygote derivative holds the
+sampled state, time, accepted Tsit5 stage size, and elapsed step time fixed.
+In the sampling modes, a penalty-only Zygote loss supports native `NamedTuple`
+parameters from `Lux.setup` and works with trajectory saving disabled. When the
+loss also differentiates the trajectory, use `ComponentArray` parameters with
+the default adjoint, or a compatible `sensealg` such as
+`GaussAdjoint(; autojacvec = ZygoteVJP())` for `NamedTuple` parameters.
+During regularized training, the default trajectory adjoint may emit a
+SciMLSensitivity warning that callback VJPs fall back to `ReverseDiffVJP`.
+An unsuccessful forward solve in training returns its solution and retcode with
+`reg_val = NaN` and skips the local probe. Intentional callback termination is
+treated as a successful solve over the completed interval.
 
 # Examples
 
@@ -124,9 +152,18 @@ sol, st = node(Float32[1, 0], ps, st)
     kwargs
 end
 
-function NeuralODE(model, tspan, args...; kwargs...)
+function NeuralODE(
+        model, tspan, args...;
+        regularize = nothing,
+        time_conditioned::Bool = false,
+        kwargs...
+    )
     !(model isa AbstractLuxLayer) && (model = FromFluxAdaptor()(model))
-    return NeuralODE(model, tspan, args, kwargs)
+    if regularize === nothing
+        return time_conditioned ? TimeConditionedNeuralODE(model, tspan, args, kwargs) :
+            NeuralODE(model, tspan, args, kwargs)
+    end
+    return regularized_neuralode(model, tspan, regularize, time_conditioned, args, values(kwargs))
 end
 
 function (n::NeuralODE)(x, p, st)
