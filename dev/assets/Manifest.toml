@@ -1614,10 +1614,10 @@ version = "1.4.1"
 
 [[deps.Latexify]]
 deps = ["Format", "Ghostscript_jll", "InteractiveUtils", "LaTeXStrings", "MacroTools", "Markdown", "OrderedCollections", "Requires"]
-git-tree-sha1 = "6276c88dfc5f4cec5eac1a20297ea28fbf7be23e"
+git-tree-sha1 = "7dae52366a4ee711e1d1f453247efea2cb347838"
 registries = "General"
 uuid = "23fbe1c1-3f47-55db-b15f-69d7ec21a316"
-version = "0.16.15"
+version = "0.16.17"
 
     [deps.Latexify.extensions]
     DataFramesExt = "DataFrames"
