@@ -155,6 +155,7 @@ function local_regularization_from_state(n, model, p, tspan, ureg, time_conditio
             filter(pairs(n.kwargs)) do (key, _)
                 return key ∉ (
                     :callback, :callback_adj, :sensealg, :tspan, :tstops, :d_discontinuities,
+                    :u0, :p,
                     :saveat, :save_idxs, :save_on, :save_start, :save_end, :save_everystep,
                     :save_discretes, :dense, :calck, :advance_to_tstop, :stop_at_next_tstop,
                 )
@@ -231,23 +232,28 @@ function (n::RegularizedNeuralODE{R, T})(x, p, st) where {R, T}
         CRC.@ignore_derivatives check_stateless_rhs(state)
         return y
     end
+    # Resolve the parameter override before either solve so they share the same AD input.
+    effective_p = something(get(n.kwargs, :p, nothing), Some(p))
     rng = owned_regularization_rng(st.rng)
-    observer, solve_kwargs = CRC.@ignore_derivatives begin
+    observer, solve_kwargs, no_saved_states = CRC.@ignore_derivatives begin
         observer, callback = regularization_callback(Val(R), rng)
         user_callback = get(n.kwargs, :callback, nothing)
         callbacks = SciMLBase.CallbackSet(callback, user_callback)
-        kws = merge(n.kwargs, (; callback = callbacks))
+        kws = NamedTuple(filter(pair -> first(pair) !== :p, pairs(n.kwargs)))
+        kws = merge(kws, (; callback = callbacks))
         # The unbiased observer interpolates even when saved output is sparse.
-        observer, R === :unbiased ? merge(kws, (; calck = true)) : kws
+        kws = R === :unbiased ? merge(kws, (; calck = true)) : kws
+        skip_endpoints = get(kws, :save_start, true) === false && get(kws, :save_end, true) === false
+        # A user callback can still save a state when step saving is disabled.
+        skip_steps = get(kws, :save_everystep, true) === false &&
+            isempty(get(kws, :saveat, ())) && user_callback === nothing
+        observer, kws, skip_endpoints && (!get(kws, :save_on, true) || skip_steps)
     end
-    no_saved_states = !get(solve_kwargs, :save_on, true) &&
-        get(solve_kwargs, :save_start, true) === false &&
-        get(solve_kwargs, :save_end, true) === false
     sol = if no_saved_states
         # The observer supplies a sample even when there is no trajectory to differentiate.
-        CRC.@ignore_derivatives solve_neuralode_rhs(n, x, p, model, solve_kwargs, Val(T))
+        CRC.@ignore_derivatives solve_neuralode_rhs(n, x, effective_p, model, solve_kwargs, Val(T))
     else
-        solve_regularized_trajectory(n, x, p, model, solve_kwargs, Val(T))
+        solve_regularized_trajectory(n, x, effective_p, model, solve_kwargs, Val(T))
     end
     nf, succeeded = CRC.@ignore_derivatives begin
         # SciML resolves callable spans before it initializes the forward observer.
@@ -264,6 +270,6 @@ function (n::RegularizedNeuralODE{R, T})(x, p, st) where {R, T}
     end
     treg, ureg = sample
     tspan = (treg, stop)
-    reg_val, local_nf = local_regularization_from_state(n, model, p, tspan, ureg, Val(T))
+    reg_val, local_nf = local_regularization_from_state(n, model, effective_p, tspan, ureg, Val(T))
     return sol, (; st.model, nfe = nf + local_nf, reg_val, rng, st.training)
 end
