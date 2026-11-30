@@ -425,3 +425,15 @@ end
         only(Zygote.gradient(p -> penalty(fixed, p), P))
     @test_throws r"nonzero time span" n(X, [0.0], st)
 end
+
+@testset "StatefulLuxLayer with Float64 NeuralODE ($mode)" for mode in (nothing, :none, :biased, :unbiased)
+    options = mode === nothing ? (;) : (; regularize = mode)
+    span = (0.0, 0.5)
+    node = NeuralODE(LinearRegularizationRHS(), span, Tsit5(); options..., dt = 0.5, TOLERANCES...)
+    @test LuxCore.preserves_state_type(node) == (mode in (nothing, :none))
+    wrapped = StatefulLuxLayer(node, P, initial_state(node))
+    sol = wrapped(X)
+    @test SciMLBase.successful_retcode(sol)
+    @test eltype(last(sol.u)) === Float64
+    @test only(last(sol.u)) ≈ 2exp(0.5) rtol = 2.0e-6
+end

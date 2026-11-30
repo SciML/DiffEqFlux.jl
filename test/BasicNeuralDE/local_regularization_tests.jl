@@ -9,6 +9,12 @@ struct NonautonomousModel <: AbstractLuxLayer end
 nonautonomous_rhs(u, p, t) = (only(p) * (1 + t)) .* u
 (::NonautonomousModel)((u, t), p, st) = (nonautonomous_rhs(u, p, t), st)
 
+struct StagePulseModel <: AbstractLuxLayer
+    time::Float32
+end
+stage_pulse(model, u, p, t) = only(p) .* (t === model.time ? u : zero(u))
+(model::StagePulseModel)((u, t), p, st) = (stage_pulse(model, u, p, t), st)
+
 const X = [2.0]
 const P = [1.0]
 const TSPAN = (0.0, 0.5)
@@ -220,11 +226,14 @@ end
     @test ad ≈ fd rtol = 2.0e-4
 end
 
-@testset "Replay matches the Tsit5 stages ($T)" for T in (Float64, BigFloat)
+@testset "Replay matches the Tsit5 stages at t = $t" for (t, dt) in (
+        (0.31350487f0, 0.23180485f0), (0.40145315195259523, 0.29135432105659065),
+        (big"0.0", big"0.5"),
+    )
     ext = Base.get_extension(DiffEqFlux, :DiffEqFluxOrdinaryDiffEqTsit5Ext)
-    x, p, tspan = T.(X), T.(P), T.(TSPAN)
-    t, stop = tspan
-    dt, abstol, reltol = stop - t, T(0.01), zero(T)
+    T = typeof(t)
+    x, p, tspan = T.(X), T.(P), (t, t + dt)
+    abstol, reltol = T(0.01), zero(T)
     stages = Tuple{T, Vector{T}}[]
     function recording_rhs(u, p, t)
         push!(stages, (t, copy(u)))
@@ -240,9 +249,48 @@ end
         x, recording_rhs, p, t, dt, abstol, reltol, probe.opts.internalnorm
     )
     @test length(stages) == length(solver_stages) == 7
-    @test first.(stages) ≈ first.(solver_stages)
+    replay_times, solver_times = Tuple(first.(stages)), Tuple(first.(solver_stages))
+    # BigFloat uses value equality for separately allocated numbers.
+    if T === BigFloat
+        @test replay_times == solver_times
+    else
+        @test replay_times === solver_times
+    end
     @test reduce(hcat, last.(stages)) ≈ reduce(hcat, last.(solver_stages))
     @test replay ≈ OrdinaryDiffEqCore.get_EEst(probe)
+end
+
+@testset "Float32 pulse at the fifth Tsit5 stage" begin
+    t, dt = 0.31350487f0, 0.23180485f0
+    x, p, span = Float32[2], Float32[1], (t, t + dt)
+    options = (; dt, dtmax = dt, abstol = 1.0f0, reltol = 0.0f0)
+    times = Float32[]
+    function recording_rhs(u, p, time)
+        push!(times, time)
+        return zero(u)
+    end
+    step!(init(ODEProblem(recording_rhs, x, span, p), Tsit5(); options...))
+    @test length(times) == 7
+    model = StagePulseModel(times[5])
+
+    function reference_penalty(q)
+        rhs(u, p, time) = stage_pulse(model, u, p, time)
+        integrator = init(ODEProblem(rhs, x, span, q), Tsit5(); options...)
+        value, elapsed = solver_penalty(integrator)
+        @test integrator.stats.naccept == 1 && iszero(integrator.stats.nreject)
+        @test elapsed === dt
+        return value
+    end
+
+    node = NeuralODE(model, span, Tsit5(); regularize = :biased, time_conditioned = true, options...)
+    st = Lux.initialstates(Xoshiro(123), node)
+    penalty(q) = last(node(x, q, st)).reg_val
+    @test penalty(p) == reference_penalty(p) > 0
+    h = 0.001f0
+    fd = (reference_penalty(p .+ h) - reference_penalty(p .- h)) / (2h)
+    @test fd ≈ 0.0625886f0 rtol = 2.0e-4
+    ad = only(only(Zygote.gradient(penalty, p)))
+    @test ad ≈ fd rtol = 2.0e-4
 end
 
 @testset "Initial state override and sampling ($mode)" for mode in (:biased, :unbiased)
