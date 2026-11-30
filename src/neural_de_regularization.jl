@@ -36,6 +36,8 @@ end
     kwargs
 end
 
+LuxCore.preserves_state_type(::Union{RegularizedNeuralODE{:biased}, RegularizedNeuralODE{:unbiased}}) = false
+
 function regularized_neuralode(model, tspan, regularize, time_conditioned, args, kwargs)
     regularize in (:none, :unbiased, :biased) ||
         throw(

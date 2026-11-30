@@ -123,6 +123,8 @@ parameters from `Lux.setup` and works with trajectory saving disabled. When the
 loss also differentiates the trajectory, use `ComponentArray` parameters with
 the default adjoint, or a compatible `sensealg` such as
 `GaussAdjoint(; autojacvec = ZygoteVJP())` for `NamedTuple` parameters.
+During regularized training, the default trajectory adjoint may emit a
+SciMLSensitivity warning that callback VJPs fall back to `ReverseDiffVJP`.
 An unsuccessful forward solve in training returns its solution and retcode with
 `reg_val = NaN` and skips the local probe. Intentional callback termination is
 treated as a successful solve over the completed interval.

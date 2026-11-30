@@ -81,11 +81,12 @@ function _tsit5_error_estimate_regularization(
         btilde1, btilde2, btilde3, btilde4, btilde5, btilde6, btilde7,
     ) = tab
 
+    # Tsit5's @muladd rewrites the intermediate stage times to muladd(c, dt, t).
     k1 = rhs(uprev, p, t)
-    k2 = rhs((@. uprev + dt * a21 * k1), p, t + c1 * dt)
-    k3 = rhs((@. uprev + dt * (a31 * k1 + a32 * k2)), p, t + c2 * dt)
-    k4 = rhs((@. uprev + dt * (a41 * k1 + a42 * k2 + a43 * k3)), p, t + c3 * dt)
-    k5 = rhs((@. uprev + dt * (a51 * k1 + a52 * k2 + a53 * k3 + a54 * k4)), p, t + c4 * dt)
+    k2 = rhs((@. uprev + dt * a21 * k1), p, muladd(c1, dt, t))
+    k3 = rhs((@. uprev + dt * (a31 * k1 + a32 * k2)), p, muladd(c2, dt, t))
+    k4 = rhs((@. uprev + dt * (a41 * k1 + a42 * k2 + a43 * k3)), p, muladd(c3, dt, t))
+    k5 = rhs((@. uprev + dt * (a51 * k1 + a52 * k2 + a53 * k3 + a54 * k4)), p, muladd(c4, dt, t))
     g6 = @. uprev + dt * (a61 * k1 + a62 * k2 + a63 * k3 + a64 * k4 + a65 * k5)
     k6 = rhs(g6, p, t + dt)
     unew = @. uprev +
