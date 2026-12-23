@@ -5,6 +5,7 @@ run_tests(;
     core = () -> nothing,
     groups = Dict(
         "BasicNeuralDE" => function ()
+            @safetestset "ODE-LSTM solve" include("odelstm_solve.jl")
             @safetestset "Neural DE" include("BasicNeuralDE/neural_de_tests.jl")
             @safetestset "Neural DAE" include("BasicNeuralDE/neural_dae_tests.jl")
             @safetestset "Neural ODE MM" include("BasicNeuralDE/neural_ode_mm_tests.jl")
