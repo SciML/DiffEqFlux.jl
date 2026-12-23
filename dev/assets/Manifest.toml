@@ -1573,10 +1573,10 @@ version = "4.3.1"
 
 [[deps.LHLFactorization]]
 deps = ["LinearAlgebra", "PrecompileTools"]
-git-tree-sha1 = "85652baf15286df249dc67a6d6ae4cc2f29321af"
+git-tree-sha1 = "4e120efa503531de31d439418b9cc74348937119"
 registries = "General"
 uuid = "2faa5264-e118-4071-8864-e10559f68c7c"
-version = "2.4.0"
+version = "2.6.0"
 
     [deps.LHLFactorization.extensions]
     LHLFactorizationPolyesterExt = "Polyester"
@@ -1589,10 +1589,10 @@ version = "2.4.0"
 
 [[deps.LLVM]]
 deps = ["CEnum", "LLVMExtra_jll", "Libdl", "PrecompileTools", "Preferences", "Printf", "Unicode"]
-git-tree-sha1 = "3bcfa5cd59aecfc0680d8b5b8ea38237b009f112"
+git-tree-sha1 = "c9363c66bf2cc8e3189ed29a7b9e095441c7bb54"
 registries = "General"
 uuid = "929cbde3-209d-540e-8aea-75f648917ca0"
-version = "9.13.2"
+version = "9.13.3"
 weakdeps = ["BFloat16s"]
 
     [deps.LLVM.extensions]
@@ -2646,10 +2646,10 @@ version = "2.2.1"
 
 [[deps.OrdinaryDiffEqVerner]]
 deps = ["DiffEqBase", "FastBroadcast", "LinearAlgebra", "MuladdMacro", "OrdinaryDiffEqCore", "PrecompileTools", "Preferences", "RecursiveArrayTools", "Reexport", "SciMLBase", "TruncatedStacktraces"]
-git-tree-sha1 = "836bc7f0fdcaf7f2a4bea59fa787a768f31a0ff4"
+git-tree-sha1 = "f945c2cf87f0154031d70db28cd4cd3e2d32a047"
 registries = "General"
 uuid = "79d7bb75-1356-48c1-b8c0-6832512096c2"
-version = "2.5.2"
+version = "2.5.3"
 
 [[deps.PCRE2_jll]]
 deps = ["Artifacts", "Libdl"]
@@ -2864,10 +2864,10 @@ version = "1.4.0"
 
 [[deps.PureKLU]]
 deps = ["LinearAlgebra", "PrecompileTools", "SparseArrays"]
-git-tree-sha1 = "c4a5687d01a9513dfbf70b42ac94d3a98d6bb4eb"
+git-tree-sha1 = "8f62e4990c6c8d6eab582d619350a644705b0b06"
 registries = "General"
 uuid = "0c0d3e7f-3a8b-4f7e-b6f1-9a4d2e7c1f01"
-version = "1.7.2"
+version = "1.8.0"
 weakdeps = ["ForwardDiff"]
 
     [deps.PureKLU.extensions]
@@ -3055,10 +3055,10 @@ version = "1.3.1"
 
 [[deps.ReverseDiff]]
 deps = ["ChainRulesCore", "DiffResults", "DiffRules", "ForwardDiff", "FunctionWrappers", "LinearAlgebra", "LogExpFunctions", "MacroTools", "NaNMath", "Random", "SpecialFunctions", "StaticArrays"]
-git-tree-sha1 = "86e2e43c54d9ea31aaad3cdd566c91f59964dd22"
+git-tree-sha1 = "435b9e14b54f7341393b676cbe79d3886cc2d133"
 registries = "General"
 uuid = "37e2e3b7-166d-5795-8a7a-e32c996b4267"
-version = "1.18.15"
+version = "1.18.16"
 weakdeps = ["Statistics"]
 
     [deps.ReverseDiff.extensions]
@@ -3091,10 +3091,10 @@ version = "1.0.0"
 
 [[deps.SciMLBase]]
 deps = ["ADTypes", "Accessors", "Adapt", "ArrayInterface", "CommonSolve", "ConstructionBase", "Distributed", "DocStringExtensions", "EnumX", "FindFirstFunctions", "FunctionWrappersWrappers", "IteratorInterfaceExtensions", "LinearAlgebra", "Logging", "LoggingExtras", "Markdown", "PreallocationTools", "PrecompileTools", "Preferences", "Printf", "Random", "RecipesBase", "RecursiveArrayTools", "RuntimeGeneratedFunctions", "SciMLLogging", "SciMLOperators", "SciMLPublic", "SciMLStructures", "StaticArraysCore", "Statistics", "SymbolicIndexingInterface"]
-git-tree-sha1 = "5e865af6a3cc6b3ae4d709df9e0d7c9d9935f475"
+git-tree-sha1 = "704398881292e470766f0e400a278e3177cba1ec"
 registries = "General"
 uuid = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
-version = "3.63.0"
+version = "3.63.1"
 
     [deps.SciMLBase.extensions]
     SciMLBaseChainRulesCoreExt = "ChainRulesCore"
@@ -3526,10 +3526,10 @@ version = "2.2.3"
 
 [[deps.StochasticDiffEqWeak]]
 deps = ["ADTypes", "DiffEqBase", "DiffEqNoiseProcess", "FiniteDiff", "ForwardDiff", "LinearAlgebra", "MuladdMacro", "OrdinaryDiffEqCore", "OrdinaryDiffEqNonlinearSolve", "RecursiveArrayTools", "Reexport", "SciMLBase", "StaticArrays", "StochasticDiffEqCore"]
-git-tree-sha1 = "a1a3e41fdc2cb3b729ed060570e234f21a80803f"
+git-tree-sha1 = "76700f12c212dc8a301528fa9915f54f3a3f21b4"
 registries = "General"
 uuid = "af2a2fcd-1c36-4cbe-a6d0-5afda784a085"
-version = "2.3.0"
+version = "2.3.1"
 
 [[deps.StridedViews]]
 deps = ["LinearAlgebra", "PackageExtensionCompat"]
@@ -4044,16 +4044,17 @@ version = "1.6.0+1"
 
 [[deps.Zygote]]
 deps = ["AbstractFFTs", "ChainRules", "ChainRulesCore", "DiffRules", "Distributed", "FillArrays", "ForwardDiff", "GPUArraysCore", "IRTools", "InteractiveUtils", "LinearAlgebra", "LogExpFunctions", "MacroTools", "NaNMath", "PrecompileTools", "Random", "SparseArrays", "SpecialFunctions", "Statistics", "ZygoteRules"]
-git-tree-sha1 = "7e3bb117aa08ce173ed3b09b399e17bc4f8b9701"
+git-tree-sha1 = "31a7e93ba3dc8d92c6f1a284ed2905062a0290d0"
 registries = "General"
 uuid = "e88e6eb3-aa80-5325-afca-941959d7151f"
-version = "0.7.22"
+version = "0.7.23"
 
     [deps.Zygote.extensions]
     ZygoteAtomExt = "Atom"
     ZygoteCUDAExt = "CUDA"
     ZygoteColorsExt = "Colors"
     ZygoteDistancesExt = "Distances"
+    ZygoteNNlibExt = "NNlib"
     ZygoteTrackerExt = "Tracker"
 
     [deps.Zygote.weakdeps]
@@ -4061,6 +4062,7 @@ version = "0.7.22"
     CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
     Colors = "5ae59095-9a9b-59fe-a467-6f913c188581"
     Distances = "b4f34e82-e78d-54a5-968a-f98e89d6e8f7"
+    NNlib = "872c559c-99b0-510c-b3b7-b6c96a88d5cd"
     Tracker = "9f7883ad-71c0-57eb-9f7f-b5c9e6d3789c"
 
 [[deps.ZygoteRules]]
