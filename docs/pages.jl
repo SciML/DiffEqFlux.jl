@@ -17,6 +17,7 @@ pages = [
         "examples/neural_gde.md",
         "examples/physical_constraints.md",
         "examples/stiff_nn_bruss.md",
+        "examples/ltc_cfc.md",
     ],
     "Layer APIs" => Any[
         "Continuous Normalizing Flows Layer" => "layers/CNFLayer.md",
