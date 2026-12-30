@@ -1,6 +1,6 @@
 using DiffEqFlux, Lux, LuxCUDA, Zygote, OrdinaryDiffEq, StochasticDiffEq, Test,
     StableRNGs, ComponentArrays
-import Flux
+import Enzyme, Flux
 
 if !LuxCUDA.functional()
     @info "CUDA not functional, skipping CUDA tests"
@@ -27,6 +27,11 @@ else
         aug_dudt = Chain(Dense(4 => 50, tanh), Dense(50 => 4))
 
         @testset "Neural ODE" begin
+            mode = Enzyme.set_runtime_activity(Enzyme.Reverse)
+            vjp = EnzymeVJP(; mode)
+            interpolating_adjoint = InterpolatingAdjoint(; autojacvec = vjp)
+            backsolve_adjoint = BacksolveAdjoint(; autojacvec = vjp)
+
             @testset "u0: $(typeof(u0))" for u0 in (x, xs)
                 @testset "kwargs: $(kwargs))" for kwargs in (
                         (; save_everystep = false, save_start = false),
@@ -43,12 +48,22 @@ else
                         (; saveat = 0.0f0:0.1f0:1.0f0, sensealg = TrackerAdjoint()),
                         (; saveat = 0.1f0, sensealg = TrackerAdjoint()),
                     )
-                    node = NeuralODE(dudt, tspan, Tsit5(); kwargs...)
+                    sensealg = get(kwargs, :sensealg, interpolating_adjoint)
+                    if sensealg isa BacksolveAdjoint
+                        sensealg = backsolve_adjoint
+                    end
+                    node = NeuralODE(dudt, tspan, Tsit5(); kwargs..., sensealg)
                     pd, st = Lux.setup(rng, node)
                     pd = ComponentArray(pd) |> gdev
                     st = st |> gdev
                     @test begin
-                        grads = Zygote.gradient(sum ∘ final_state ∘ node, u0, pd, st)
+                        grads = if sensealg isa TrackerAdjoint
+                            Zygote.gradient(sum ∘ final_state ∘ node, u0, pd, st)
+                        else
+                            Enzyme.gradient(
+                                mode, Enzyme.Const(sum ∘ final_state ∘ node), u0, pd, Enzyme.Const(st)
+                            )
+                        end
                         CUDA.@allowscalar begin
                             !iszero(grads[1]) && !iszero(grads[2])
                         end
