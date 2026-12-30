@@ -1,9 +1,14 @@
-using DiffEqFlux, Lux, Zygote, Distances, Distributions, DistributionsAD, Optimization,
+using DiffEqFlux, Lux, Zygote, Enzyme, Distances, Distributions, DistributionsAD, Optimization,
     LinearAlgebra, OrdinaryDiffEq, Random, Test, OptimizationOptimisers,
     Statistics, ComponentArrays
 using Optimisers: Adam
 
 Random.seed!(1999)
+
+# Outer reverse-mode Enzyme. Runtime activity is required (plain `AutoEnzyme()` throws
+# `EnzymeRuntimeActivityError`). The adjoint's inner VJP stays the layer's `ZygoteVJP` and
+# the Jacobian-trace method is unchanged.
+const EnzymeReverse = Optimization.AutoEnzyme(; mode = Enzyme.set_runtime_activity(Enzyme.Reverse))
 
 function callback(adtype)
     return function (p, l)
@@ -30,7 +35,7 @@ end
     @testset "ADType: $(adtype)" for adtype in (
             Optimization.AutoForwardDiff(),
             Optimization.AutoReverseDiff(), Optimization.AutoTracker(),
-            Optimization.AutoZygote(), Optimization.AutoFiniteDiff(),
+            Optimization.AutoZygote(), EnzymeReverse, Optimization.AutoFiniteDiff(),
         )
         @testset "regularize = $(regularize) & monte_carlo = $(monte_carlo)" for regularize in
                 (
@@ -73,7 +78,7 @@ end
         return -mean(logpx)
     end
 
-    adtype = Optimization.AutoZygote()
+    adtype = EnzymeReverse
 
     st_ = (; st..., regularize, monte_carlo)
     model = StatefulLuxLayer{true}(ffjord_mdl, nothing, st_)
@@ -108,7 +113,7 @@ end
         return -mean(logpx)
     end
 
-    adtype = Optimization.AutoZygote()
+    adtype = EnzymeReverse
     st_ = (; st..., regularize, monte_carlo)
     model = StatefulLuxLayer{true}(ffjord_mdl, nothing, st_)
 
@@ -144,7 +149,7 @@ end
         return -mean(logpx)
     end
 
-    adtype = Optimization.AutoZygote()
+    adtype = EnzymeReverse
     st_ = (; st..., regularize, monte_carlo)
     model = StatefulLuxLayer{true}(ffjord_mdl, nothing, st_)
 
@@ -180,7 +185,7 @@ end
         return -mean(logpx)
     end
 
-    adtype = Optimization.AutoZygote()
+    adtype = EnzymeReverse
     st_ = (; st..., regularize, monte_carlo)
     model = StatefulLuxLayer{true}(ffjord_mdl, nothing, st_)
 
@@ -218,7 +223,7 @@ end
         return -mean(logpx)
     end
 
-    adtype = Optimization.AutoZygote()
+    adtype = EnzymeReverse
     st_ = (; st..., regularize, monte_carlo)
     model = StatefulLuxLayer{true}(ffjord_mdl, nothing, st_)
 
