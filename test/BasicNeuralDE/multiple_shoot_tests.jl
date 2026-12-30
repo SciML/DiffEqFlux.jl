@@ -182,7 +182,7 @@ using DiffEqFlux: group_ranges
             )[1]
         end
 
-        adtype = Optimization.AutoZygote()
+        adtype = Optimization.AutoForwardDiff()
         optf = Optimization.OptimizationFunction(
             (p, _) -> loss_multiple_shooting_ens(p), adtype
         )
