@@ -42,7 +42,9 @@ the solve.
 `BatchLastIndex()`) with `seq_len ≥ 1`, and `ts` is a vector of `seq_len + 1` strictly
 increasing times, the edges of the intervals. If `ts` is omitted, unit intervals
 `0:seq_len` are used. Integer times are converted to the state type, widened to `Float64`
-when the state type cannot represent them exactly.
+when the state type cannot represent them exactly. Integer times that `Float64` cannot
+represent either, such as Unix times in nanoseconds, are rejected; pass elapsed times
+instead.
 
 # Returns
 
@@ -207,9 +209,14 @@ end
 
 __state_eltype(x, ps, ts) = float(promote_type(eltype(x), Lux.recursive_eltype(ps), eltype(ts)))
 
+# A stateless Lux model has a state made only of empty containers. Any leaf, even an
+# empty array, could be updated by the model, so it is rejected.
+__is_stateless(st::Union{NamedTuple, Tuple}) = all(__is_stateless, values(st))
+__is_stateless(::Nothing) = true
+__is_stateless(_) = false
+
 function __check_stateless(layer, st)
-    LuxCore.statelength(st) == 0 ||
-        throw(ArgumentError(lazy"$layer requires a stateless `model`."))
+    __is_stateless(st) || throw(ArgumentError(lazy"$layer requires a stateless `model`."))
     return nothing
 end
 
@@ -218,8 +225,10 @@ end
 function __ltc_time_eltype(T, ts)
     eltype(ts) <: Integer || return T, eltype(ts)
     all(t -> T(t) == t, ts) || (T = promote_type(T, Float64))
-    all(i -> T(ts[i + 1]) > T(ts[i]), firstindex(ts):(lastindex(ts) - 1)) || throw(
-        ArgumentError(lazy"LTC cannot represent the integer times in `ts` exactly as $T.")
+    all(t -> T(t) == t, ts) || throw(
+        ArgumentError(
+            lazy"LTC cannot represent the integer times in `ts` exactly as $T. Subtract the first time to pass elapsed times instead."
+        )
     )
     return T, T
 end

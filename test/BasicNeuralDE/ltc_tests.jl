@@ -8,6 +8,15 @@ Base.size(z::ZeroBasedVector) = size(z.v)
 Base.axes(z::ZeroBasedVector) = (Base.IdentityUnitRange(0:(length(z.v) - 1)),)
 Base.getindex(z::ZeroBasedVector, i::Int) = z.v[i + 1]
 
+# A Dense gate whose state is a buffer that starts empty and grows by one entry per call.
+struct BufferedDense{D} <: Lux.AbstractLuxWrapperLayer{:dense}
+    dense::D
+end
+Lux.initialstates(::Random.AbstractRNG, ::BufferedDense) = (; buffer = Float32[])
+function (l::BufferedDense)(x, ps, st)
+    return first(l.dense(x, ps, NamedTuple())), (; buffer = vcat(st.buffer, 1.0f0))
+end
+
 rng = Xoshiro(0)
 in_dim, hidden, seq_len, batch = 2, 4, 6, 3
 
@@ -55,6 +64,8 @@ ps_lin.model.weight[:, 1:hidden] .= 0
 
         ltc_bn = LTC(Chain(Dense(hidden + in_dim => hidden), BatchNorm(hidden)), hidden, Tsit5())
         @test_throws ArgumentError ltc_bn((x, ts), Lux.setup(rng, ltc_bn)...)
+        ltc_buf = LTC(BufferedDense(Dense(hidden + in_dim => hidden)), hidden, Tsit5())
+        @test_throws ArgumentError ltc_buf((x, ts), Lux.setup(rng, ltc_buf)...)
         @test_throws ArgumentError ltc((x[:, 1:0, :], ts[1:1]), ps, st)
 
         # Float32 cannot hold these times exactly, so the state is widened to Float64. The
@@ -62,6 +73,8 @@ ps_lin.model.weight[:, 1:hidden] .= 0
         h_unix, _ = ltc((x, 1_750_000_000 .+ (0:seq_len)), ps, st)
         @test eltype(h_unix) === Float64
         @test h_unix ≈ h_unit rtol = 1.0e-4
+        # Unix nanoseconds are not exact in Float64 either.
+        @test_throws ArgumentError ltc((x, 1_750_000_000_000_000_000 .+ 150 .* (0:seq_len)), ps, st)
 
         # LTC saves the full state itself, whatever `save_idxs` asks for.
         for save_idxs in ([2, 1], 1)
@@ -132,6 +145,8 @@ end
 
     cfc_bn = CfC(Chain(Dense(hidden + in_dim => 4hidden), BatchNorm(4hidden)), hidden)
     @test_throws ArgumentError cfc_bn((x, ts), Lux.setup(rng, cfc_bn)...)
+    cfc_buf = CfC(BufferedDense(Dense(hidden + in_dim => 4hidden)), hidden)
+    @test_throws ArgumentError cfc_buf((x, ts), Lux.setup(rng, cfc_buf)...)
     cfc_ok = CfC(Dense(hidden + in_dim => 4hidden), hidden)
     @test_throws ArgumentError cfc_ok((x[:, 1:0, :], ts[1:1]), Lux.setup(rng, cfc_ok)...)
 
