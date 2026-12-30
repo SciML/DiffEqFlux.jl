@@ -6,6 +6,10 @@ import Flux
 rng = Xoshiro(0)
 
 @testset "NeuralODE" begin
+    mode = Enzyme.set_runtime_activity(Enzyme.Reverse)
+    interpolating_adjoint = InterpolatingAdjoint(; autojacvec = EnzymeVJP())
+    backsolve_adjoint = BacksolveAdjoint(; autojacvec = EnzymeVJP())
+
     @testset "$(nnlib)" for nnlib in ("Flux", "Lux")
         mp = Float32[0.1, 0.1]
         x = Float32[2.0; 0.0]
@@ -41,10 +45,18 @@ rng = Xoshiro(0)
                     (; saveat = 0.0f0:0.1f0:1.0f0, sensealg = TrackerAdjoint()),
                     (; saveat = 0.1f0, sensealg = TrackerAdjoint()),
                 )
-                node = NeuralODE(dudt, tspan, Tsit5(); kwargs...)
+                sensealg = get(kwargs, :sensealg, interpolating_adjoint)
+                if sensealg isa BacksolveAdjoint
+                    sensealg = backsolve_adjoint
+                end
+                node = NeuralODE(dudt, tspan, Tsit5(); kwargs..., sensealg)
                 pd, st = Lux.setup(rng, node)
                 pd = ComponentArray(pd)
-                grads = Zygote.gradient(sum ∘ first ∘ node, u0, pd, st)
+                grads = if sensealg isa TrackerAdjoint
+                    Zygote.gradient(sum ∘ first ∘ node, u0, pd, st)
+                else
+                    Enzyme.gradient(mode, Enzyme.Const(sum ∘ first ∘ node), u0, pd, Enzyme.Const(st))
+                end
                 @test !iszero(grads[1])
                 @test !iszero(grads[2])
 
