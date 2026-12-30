@@ -1,5 +1,6 @@
 using DiffEqFlux, Lux, ComponentArrays, Zygote, DelayDiffEq, OrdinaryDiffEq, StochasticDiffEq,
     Random, Test
+import Enzyme
 import Flux
 
 rng = Xoshiro(0)
@@ -259,6 +260,8 @@ Base.getindex(z::ZeroBasedVector, i::Int) = z.v[i + 1]
 
 @testset "ODERNN" begin
     rng = Xoshiro(0)
+    mode = Enzyme.set_runtime_activity(Enzyme.Reverse)
+    sensealg = InterpolatingAdjoint(; autojacvec = EnzymeVJP(; mode))
 
     input_dim, hidden_dim, seq_len, batch_size = 2, 4, 10, 3
 
@@ -278,7 +281,7 @@ Base.getindex(z::ZeroBasedVector, i::Int) = z.v[i + 1]
         end
 
         @testset "return_sequence: $(return_seq)" for return_seq in (false, true)
-            odernn = ODERNN(ode_model, cell, Tsit5(); return_sequence = return_seq)
+            odernn = ODERNN(ode_model, cell, Tsit5(); return_sequence = return_seq, sensealg)
             ps, st = Lux.setup(rng, odernn)
             ps = ComponentArray(ps)
 
@@ -307,10 +310,11 @@ Base.getindex(z::ZeroBasedVector, i::Int) = z.v[i + 1]
                 end
             end
 
-            grads = Zygote.gradient(loss, ps)
-            @test !iszero(grads[1])
-            @test !iszero(grads[1].model)
-            @test !iszero(grads[1].cell)
+            dps = Enzyme.make_zero(ps)
+            Enzyme.autodiff(mode, Enzyme.Const(loss), Enzyme.Active, Enzyme.Duplicated(ps, dps))
+            @test !iszero(dps)
+            @test !iszero(dps.model)
+            @test !iszero(dps.cell)
         end
 
         # Regression test: the hidden state must carry over between steps.
