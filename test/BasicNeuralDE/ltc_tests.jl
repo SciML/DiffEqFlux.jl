@@ -53,6 +53,9 @@ ps_lin.model.weight[:, 1:hidden] .= 0
         ltc_bad = LTC(Dense(hidden + in_dim => 1), hidden, Tsit5())
         @test_throws DimensionMismatch ltc_bad((x, ts), Lux.setup(rng, ltc_bad)...)
 
+        ltc_bn = LTC(Chain(Dense(hidden + in_dim => hidden), BatchNorm(hidden)), hidden, Tsit5())
+        @test_throws ArgumentError ltc_bn((x, ts), Lux.setup(rng, ltc_bn)...)
+
         @test first(ltc((x, ZeroBasedVector(ts)), ps, st)) == h
     end
 

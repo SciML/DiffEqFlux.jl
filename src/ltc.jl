@@ -24,15 +24,15 @@ the solve.
 
   - `model`: A `Flux.Chain` or `Lux.AbstractLuxLayer` that maps `vcat(h, x_i)`, i.e.
     `hidden_dim + input_dim` features, to `hidden_dim` features. Its output is passed
-    through `sigmoid` and scaled by `w`.
+    through `sigmoid` and scaled by `w`. It must be stateless, since it is evaluated inside
+    the ODE solve.
   - `hidden_dim`: Size of the hidden state.
   - `args`: Positional arguments passed to `solve`, usually the ODE algorithm.
   - `ordering`: Batch ordering of the input sequence. Defaults to `BatchLastIndex()`.
   - `return_sequence`: If `true`, return a vector of the hidden states after every
     interval. If `false`, return only the final one.
-  - `kwargs`: Keyword arguments passed to `solve`. `sensealg` defaults to
-    `InterpolatingAdjoint(; autojacvec = ZygoteVJP())`. Each solve must reach the end of
-    its interval, otherwise an error is thrown.
+  - `kwargs`: Keyword arguments passed to `solve`, such as `sensealg`. Each solve must reach
+    the end of its interval, otherwise an error is thrown.
 
 # Inputs
 
@@ -170,7 +170,7 @@ function LuxCore.initialparameters(rng::AbstractRNG, l::Union{LTC, CfC})
     H = l.hidden_dim
     l isa CfC && known(l.mode) in (:gated, :no_gate) && return (; model = ps_model)
     l isa CfC && known(l.mode) === :pure &&
-        return (; model = ps_model, w_τ = ones(Float32, H), A = ones(Float32, H))
+        return (; model = ps_model, w_τ = ones(Float32, H), A = randn(rng, Float32, H))
     return (;
         model = ps_model,
         w_raw = fill(Float32(LTC_SOFTPLUS_ONE), H),
@@ -225,11 +225,14 @@ end
 function (l::LTC)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps, st)
     xs = Lux.LuxOps.eachslice(x, l.ordering)
     CRC.@ignore_derivatives __check_interval_times("LTC", ts, length(xs))
+    LuxCore.statelength(st.model) == 0 || throw(
+        ArgumentError("LTC requires a stateless `model`, since it is evaluated inside the ODE solve.")
+    )
 
     H = l.hidden_dim
     T = CRC.@ignore_derivatives __state_eltype(x, ps, ts)
     x0 = first(xs)
-    model = StatefulLuxLayer{fixed_state_type(l.model)}(l.model, nothing, st.model)
+    model = StatefulLuxLayer{true}(l.model, nothing, st.model)
     dx = CRC.@ignore_derivatives fill!(similar(x0, T), 0)
 
     # The input is carried in the state with zero derivative, so that `u = vcat(h, x_i)`
@@ -252,8 +255,7 @@ function (l::LTC)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps, st)
         tspan = (Tt(ts[t0 + i - 1]), Tt(ts[t0 + i]))
         prob = ODEProblem{false}(ff, vcat(h, xs[i]), tspan, ps)
         sol = solve(
-            prob, l.args...;
-            sensealg = InterpolatingAdjoint(; autojacvec = ZygoteVJP()), l.kwargs...,
+            prob, l.args...; l.kwargs...,
             saveat = (), save_everystep = false, save_start = false, save_end = true
         )
         CRC.@ignore_derivatives __check_interval_solve("LTC", sol, prob.tspan)
@@ -262,7 +264,7 @@ function (l::LTC)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps, st)
 
     h0 = CRC.@ignore_derivatives fill!(similar(x0, T, H, size(x0)[2:end]...), 0)
     y = __scan_intervals(step, h0, length(xs), l.return_sequence)
-    return y, (; model = model.st)
+    return y, st
 end
 
 function (l::CfC)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps, st)
