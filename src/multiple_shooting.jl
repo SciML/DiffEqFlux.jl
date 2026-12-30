@@ -85,23 +85,38 @@ function multiple_shoot(
 
     # Abort and return infinite loss if one of the integrations failed
     retcodes = [sol.retcode for sol in sols]
-    all(SciMLBase.successful_retcode, retcodes) || return Inf, group_predictions
+    loss = if all(SciMLBase.successful_retcode, retcodes)
+        _multiple_shoot_single_loss(
+            ode_data, griddims, ranges, group_predictions, loss_function,
+            continuity_loss, continuity_term
+        )
+    else
+        Inf
+    end
 
-    # Calculate multiple shooting loss
-    loss = 0
-    for (i, rg) in enumerate(ranges)
+    return loss, group_predictions
+end
+
+function _multiple_shoot_single_loss(
+        ode_data, griddims, ranges, group_predictions, loss_function,
+        continuity_loss, continuity_term
+    )
+    first_range = first(ranges)
+    first_data = ode_data[griddims..., first_range]
+    first_prediction = group_predictions[1][griddims..., :]
+    loss = 0 + loss_function(first_data, first_prediction)
+    for i in 2:length(ranges)
+        rg = ranges[i]
         u = ode_data[griddims..., rg]
         û = group_predictions[i][griddims..., :]
         loss += loss_function(u, û)
 
-        if i > 1
-            # Ensure continuity between last state in previous prediction
-            # and current initial condition in ode_data
-            loss += continuity_term * continuity_loss(group_predictions[i - 1][griddims..., end], u[griddims..., 1])
-        end
+        # Ensure continuity between last state in previous prediction
+        # and current initial condition in ode_data
+        loss += continuity_term * continuity_loss(group_predictions[i - 1][griddims..., end], u[griddims..., 1])
     end
 
-    return loss, group_predictions
+    return loss
 end
 
 function multiple_shoot(

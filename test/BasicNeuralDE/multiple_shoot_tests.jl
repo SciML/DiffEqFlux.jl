@@ -1,9 +1,14 @@
-using DiffEqFlux, Lux, ComponentArrays, Zygote, Optimization, OptimizationOptimisers,
+using DiffEqFlux, Lux, ComponentArrays, Optimization, OptimizationOptimisers,
     OrdinaryDiffEq, Test, Random
+import Enzyme
+using SciMLBase: EnsembleThreads
 using DiffEqFlux: group_ranges
 
 @testset "Multiple Shooting" begin
     rng = Xoshiro(0)
+    enzyme_mode = Enzyme.set_runtime_activity(Enzyme.Reverse)
+    enzyme_adtype = Optimization.AutoEnzyme(; mode = enzyme_mode)
+    enzyme_sensealg = InterpolatingAdjoint(; autojacvec = EnzymeVJP(; mode = enzyme_mode))
 
     ## Test group partitioning helper function
     @test group_ranges(10, 4) == [1:4, 4:7, 7:10]
@@ -53,7 +58,7 @@ using DiffEqFlux: group_ranges
         p_init, st = Lux.setup(rng, nn)
         p_init = ComponentArray(p_init)
 
-        neuralode = NeuralODE(nn, tspan, Tsit5(); saveat = tsteps)
+        neuralode = NeuralODE(nn, tspan, Tsit5(); saveat = tsteps, sensealg = enzyme_sensealg)
         prob_node = ODEProblem((u, p, t) -> first(nn(u, p, st)), u0, tspan, p_init)
 
         predict_single_shooting(p) = Array(first(neuralode(u0, p, st)))
@@ -68,8 +73,7 @@ using DiffEqFlux: group_ranges
             return l
         end
 
-        adtype = Optimization.AutoZygote()
-        optf = Optimization.OptimizationFunction((p, _) -> loss_single_shooting(p), adtype)
+        optf = Optimization.OptimizationFunction((p, _) -> loss_single_shooting(p), enzyme_adtype)
         optprob = Optimization.OptimizationProblem(optf, p_init)
         res_single_shooting = Optimization.solve(optprob, Adam(0.05); maxiters = 300)
 
@@ -77,18 +81,17 @@ using DiffEqFlux: group_ranges
         @info "Single shooting loss: $(loss_ss)"
 
         ## Test Multiple Shooting
-        group_size = 3
-        continuity_term = 200
 
         function loss_multiple_shooting(p)
-            return multiple_shoot(
+            result = multiple_shoot(
                 p, ode_data, tsteps, prob_node, loss_function, Tsit5(),
-                group_size; continuity_term, abstol = 1.0e-8, reltol = 1.0e-6
-            )[1] # test solver kwargs
+                3; continuity_term = 200, abstol = 1.0e-8, reltol = 1.0e-6,
+                sensealg = enzyme_sensealg
+            )
+            return Float32(first(result)) # test solver kwargs
         end
 
-        adtype = Optimization.AutoZygote()
-        optf = Optimization.OptimizationFunction((p, _) -> loss_multiple_shooting(p), adtype)
+        optf = Optimization.OptimizationFunction((p, _) -> loss_multiple_shooting(p), enzyme_adtype)
         optprob = Optimization.OptimizationProblem(optf, p_init)
         res_ms = Optimization.solve(optprob, Adam(0.05); maxiters = 300)
 
@@ -98,23 +101,22 @@ using DiffEqFlux: group_ranges
         @test loss_ms < 10loss_ss
 
         # Test with custom loss function
-        group_size = 4
-        continuity_term = 50
 
         function continuity_loss_abs2(û_end, u_0)
             return sum(abs2, û_end - u_0) # using abs2 instead of default abs
         end
 
         function loss_multiple_shooting_abs2(p)
-            return multiple_shoot(
+            result = multiple_shoot(
                 p, ode_data, tsteps, prob_node, loss_function,
-                continuity_loss_abs2, Tsit5(), group_size; continuity_term
-            )[1]
+                continuity_loss_abs2, Tsit5(), 4; continuity_term = 50,
+                sensealg = enzyme_sensealg
+            )
+            return Float32(first(result))
         end
 
-        adtype = Optimization.AutoZygote()
         optf = Optimization.OptimizationFunction(
-            (p, _) -> loss_multiple_shooting_abs2(p), adtype
+            (p, _) -> loss_multiple_shooting_abs2(p), enzyme_adtype
         )
         optprob = Optimization.OptimizationProblem(optf, p_init)
         res_ms_abs2 = Optimization.solve(optprob, Adam(0.05); maxiters = 300)
@@ -125,14 +127,14 @@ using DiffEqFlux: group_ranges
 
         ## Test different SensitivityAlgorithm (default is InterpolatingAdjoint)
         function loss_multiple_shooting_fd(p)
-            return multiple_shoot(
+            result = multiple_shoot(
                 p, ode_data, tsteps, prob_node, loss_function, continuity_loss_abs2,
-                Tsit5(), group_size; continuity_term, sensealg = ForwardDiffSensitivity()
-            )[1]
+                Tsit5(), 4; continuity_term = 50, sensealg = ForwardDiffSensitivity()
+            )
+            return Float32(first(result))
         end
 
-        adtype = Optimization.AutoZygote()
-        optf = Optimization.OptimizationFunction((p, _) -> loss_multiple_shooting_fd(p), adtype)
+        optf = Optimization.OptimizationFunction((p, _) -> loss_multiple_shooting_fd(p), enzyme_adtype)
         optprob = Optimization.OptimizationProblem(optf, p_init)
         res_ms_fd = Optimization.solve(optprob, Adam(0.05); maxiters = 300)
 
@@ -195,4 +197,30 @@ using DiffEqFlux: group_ranges
 
         @test loss_ms_ensembles < 10loss_ss
     end
+end
+
+@testset "Multiple shooting parameter gradient" begin
+    p = [0.75]
+    tsteps = 0.0:1.0:4.0
+    ode_data = reshape([1.0, 2.0, 4.0, 7.0, 11.0], 1, 5)
+    prob = ODEProblem((u, p, t) -> copy(p), [1.0], (first(tsteps), last(tsteps)), p)
+    squared_error(data, pred) = sum(abs2, data - pred)
+    mode = Enzyme.set_runtime_activity(Enzyme.Reverse)
+    sensealg = InterpolatingAdjoint(; autojacvec = EnzymeVJP(; mode))
+
+    function objective(p)
+        return first(
+            multiple_shoot(
+                p, ode_data, tsteps, prob, squared_error, squared_error, Tsit5(), 3;
+                continuity_term = 3, sensealg,
+            )
+        )
+    end
+
+    dp = zero(p)
+    Enzyme.autodiff(mode, Enzyme.Const(objective), Enzyme.Active, Enzyme.Duplicated(p, dp))
+
+    # For u′ = p, each group predicts u_start + p*(t - t_start).
+    @test objective(p) ≈ 44.375
+    @test only(dp) ≈ -51.0
 end
