@@ -55,6 +55,19 @@ ps_lin.model.weight[:, 1:hidden] .= 0
 
         ltc_bn = LTC(Chain(Dense(hidden + in_dim => hidden), BatchNorm(hidden)), hidden, Tsit5())
         @test_throws ArgumentError ltc_bn((x, ts), Lux.setup(rng, ltc_bn)...)
+        @test_throws ArgumentError ltc((x[:, 1:0, :], ts[1:1]), ps, st)
+
+        # Float32 cannot hold these times exactly, so the state is widened to Float64. The
+        # dynamics do not depend on t, so shifting the edges leaves the result unchanged.
+        h_unix, _ = ltc((x, 1_750_000_000 .+ (0:seq_len)), ps, st)
+        @test eltype(h_unix) === Float64
+        @test h_unix ≈ h_unit rtol = 1.0e-4
+
+        # LTC saves the full state itself, whatever `save_idxs` asks for.
+        for save_idxs in ([2, 1], 1)
+            ltc_idxs = LTC(ltc.model, hidden, Tsit5(); save_idxs)
+            @test first(ltc_idxs((x, ts), ps, st)) ≈ h
+        end
 
         @test first(ltc((x, ZeroBasedVector(ts)), ps, st)) == h
     end
@@ -116,6 +129,11 @@ end
     # The gated mode needs 4 * hidden outputs from `model`.
     cfc_small = CfC(Dense(hidden + in_dim => hidden), hidden)
     @test_throws DimensionMismatch cfc_small((x, ts), Lux.setup(rng, cfc_small)...)
+
+    cfc_bn = CfC(Chain(Dense(hidden + in_dim => 4hidden), BatchNorm(4hidden)), hidden)
+    @test_throws ArgumentError cfc_bn((x, ts), Lux.setup(rng, cfc_bn)...)
+    cfc_ok = CfC(Dense(hidden + in_dim => 4hidden), hidden)
+    @test_throws ArgumentError cfc_ok((x[:, 1:0, :], ts[1:1]), Lux.setup(rng, cfc_ok)...)
 
     @testset "Linearized mode matches LTC when the gate is independent of h" begin
         cfc = CfC(ltc.model, hidden; mode = :linearized)

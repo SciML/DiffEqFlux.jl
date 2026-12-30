@@ -1,7 +1,11 @@
 using Documenter, DiffEqFlux
 
 cp("./docs/Manifest.toml", "./docs/src/assets/Manifest.toml"; force = true)
-cp("./docs/Project.toml", "./docs/src/assets/Project.toml"; force = true)
+# The downloadable project should resolve the registered DiffEqFlux, so drop the local source.
+write(
+    "./docs/src/assets/Project.toml",
+    replace(read("./docs/Project.toml", String), r"\n\[sources\]\n[^\[]*"s => "\n")
+)
 
 ENV["GKSwstype"] = "100"
 using Plots

@@ -31,14 +31,18 @@ the solve.
   - `ordering`: Batch ordering of the input sequence. Defaults to `BatchLastIndex()`.
   - `return_sequence`: If `true`, return a vector of the hidden states after every
     interval. If `false`, return only the final one.
-  - `kwargs`: Keyword arguments passed to `solve`, such as `sensealg`. Each solve must reach
-    the end of its interval, otherwise an error is thrown.
+  - `kwargs`: Keyword arguments passed to `solve`, such as `sensealg`. LTC sets the saving
+    options itself (`saveat`, `save_idxs` and the like), since it only needs the state at the
+    end of each interval. Each solve must reach the end of its interval, otherwise an error
+    is thrown.
 
 # Inputs
 
 `(x, ts)` or `x`, where `x` has shape `(input_dim, seq_len, batch)` (for
-`BatchLastIndex()`) and `ts` is a vector of `seq_len + 1` strictly increasing times, the
-edges of the intervals. If `ts` is omitted, unit intervals `0:seq_len` are used.
+`BatchLastIndex()`) with `seq_len ≥ 1`, and `ts` is a vector of `seq_len + 1` strictly
+increasing times, the edges of the intervals. If `ts` is omitted, unit intervals
+`0:seq_len` are used. Integer times are converted to the state type, widened to `Float64`
+when the state type cannot represent them exactly.
 
 # Returns
 
@@ -48,7 +52,7 @@ edges of the intervals. If `ts` is omitted, unit intervals `0:seq_len` are used.
 # Example
 
 ```julia
-using ComponentArrays, DiffEqFlux, Lux, OrdinaryDiffEqTsit5, Random
+using ComponentArrays, DiffEqFlux, Lux, OrdinaryDiffEq, Random
 
 in_dim, hidden, seq_len, batch = 2, 4, 10, 3
 ltc = LTC(Dense(hidden + in_dim => hidden), hidden, Tsit5())
@@ -92,7 +96,8 @@ const CFC_MODES = (:gated, :no_gate, :pure, :linearized)
 Constructs a closed-form continuous-time (CfC) network [1], which updates the hidden state
 over each interval with an explicit formula instead of solving an ODE. Below, `z` is
 `model(vcat(h, x_i))`, `Δt` is the length of the interval, and `ff₁, ff₂, a, b` are the four
-consecutive `hidden_dim`-sized blocks of `z`. The last layer of `model` should be linear.
+consecutive `hidden_dim`-sized blocks of `z`. The last layer of `model` should be linear,
+and `model` must be stateless, as for [`LTC`](@ref).
 
   - `mode = :gated`: the CfC of [1], Eq. (9), as in the `ncps` reference implementation.
     `model` maps `hidden_dim + input_dim` features to `4 * hidden_dim`, and
@@ -189,6 +194,7 @@ function (l::Union{LTC, CfC})(x::AbstractArray, ps, st)
 end
 
 function __check_interval_times(layer, ts, seq_len)
+    seq_len > 0 || throw(ArgumentError(lazy"$layer expects a sequence of at least one input."))
     length(ts) == seq_len + 1 || throw(
         ArgumentError(
             lazy"$layer expects seq_len + 1 interval edges in `ts`, got $(length(ts)) for $seq_len inputs."
@@ -200,6 +206,23 @@ function __check_interval_times(layer, ts, seq_len)
 end
 
 __state_eltype(x, ps, ts) = float(promote_type(eltype(x), Lux.recursive_eltype(ps), eltype(ts)))
+
+function __check_stateless(layer, st)
+    LuxCore.statelength(st) == 0 ||
+        throw(ArgumentError(lazy"$layer requires a stateless `model`."))
+    return nothing
+end
+
+# Integer times are converted to the state type `T`, since the solvers reject a `tspan`
+# whose type differs from the state's. Both are widened if `T` would round the times.
+function __ltc_time_eltype(T, ts)
+    eltype(ts) <: Integer || return T, eltype(ts)
+    all(t -> T(t) == t, ts) || (T = promote_type(T, Float64))
+    all(i -> T(ts[i + 1]) > T(ts[i]), firstindex(ts):(lastindex(ts) - 1)) || throw(
+        ArgumentError(lazy"LTC cannot represent the integer times in `ts` exactly as $T.")
+    )
+    return T, T
+end
 
 function __check_model_output(layer, z, out_dim)
     size(z, 1) == out_dim || throw(
@@ -225,12 +248,10 @@ end
 function (l::LTC)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps, st)
     xs = Lux.LuxOps.eachslice(x, l.ordering)
     CRC.@ignore_derivatives __check_interval_times("LTC", ts, length(xs))
-    LuxCore.statelength(st.model) == 0 || throw(
-        ArgumentError("LTC requires a stateless `model`, since it is evaluated inside the ODE solve.")
-    )
+    CRC.@ignore_derivatives __check_stateless("LTC", st.model)
 
     H = l.hidden_dim
-    T = CRC.@ignore_derivatives __state_eltype(x, ps, ts)
+    T, Tt = CRC.@ignore_derivatives __ltc_time_eltype(__state_eltype(x, ps, ts), ts)
     x0 = first(xs)
     model = StatefulLuxLayer{true}(l.model, nothing, st.model)
     dx = CRC.@ignore_derivatives fill!(similar(x0, T), 0)
@@ -248,15 +269,14 @@ function (l::LTC)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps, st)
     end
     ff = ODEFunction{false}(dudt; tgrad = basic_tgrad)
 
-    # Integer times would give a Float64 `tspan`, which the solvers reject with Float32 states.
-    Tt = CRC.@ignore_derivatives eltype(ts) <: Integer ? T : eltype(ts)
     t0 = firstindex(ts)
     function step(h, i)
         tspan = (Tt(ts[t0 + i - 1]), Tt(ts[t0 + i]))
         prob = ODEProblem{false}(ff, vcat(h, xs[i]), tspan, ps)
         sol = solve(
             prob, l.args...; l.kwargs...,
-            saveat = (), save_everystep = false, save_start = false, save_end = true
+            saveat = (), save_idxs = nothing, save_everystep = false, save_start = false,
+            save_end = true
         )
         CRC.@ignore_derivatives __check_interval_solve("LTC", sol, prob.tspan)
         return copy(selectdim(last(sol.u), 1, 1:H))
@@ -271,9 +291,11 @@ function (l::CfC)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps, st)
     xs = Lux.LuxOps.eachslice(x, l.ordering)
     CRC.@ignore_derivatives __check_interval_times("CfC", ts, length(xs))
 
+    CRC.@ignore_derivatives __check_stateless("CfC", st.model)
+
     H, mode = l.hidden_dim, known(l.mode)
     out_dim = mode in (:gated, :no_gate) ? 4H : H
-    model = StatefulLuxLayer{fixed_state_type(l.model)}(l.model, nothing, st.model)
+    model = StatefulLuxLayer{true}(l.model, nothing, st.model)
     block(z, k) = selectdim(z, 1, ((k - 1) * H + 1):(k * H))
 
     t0 = firstindex(ts)
@@ -300,5 +322,5 @@ function (l::CfC)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps, st)
     x0 = first(xs)
     h0 = CRC.@ignore_derivatives fill!(similar(x0, T, H, size(x0)[2:end]...), 0)
     y = __scan_intervals(step, h0, length(xs), l.return_sequence)
-    return y, (; model = model.st)
+    return y, st
 end

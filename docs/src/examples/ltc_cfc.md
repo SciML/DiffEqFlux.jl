@@ -43,7 +43,7 @@ irregular time steps, and see how fast they train and how well they handle longe
 
 ```julia
 using ComponentArrays, DiffEqFlux, Lux, Optimization, OptimizationOptimJL,
-      OrdinaryDiffEqTsit5, Printf, Random, Statistics, Zygote
+      OrdinaryDiffEq, Printf, Random, Statistics, Zygote
 
 function make_rc_batches(rng, n_batches, batch_size; dt_range)
     dt_min, dt_max = dt_range
@@ -130,7 +130,7 @@ and an additional test set with longer gaps drawn from `[1, 3]`.
 
 ```julia
 using ComponentArrays, DiffEqFlux, Lux, Optimization, OptimizationOptimJL,
-      OrdinaryDiffEqTsit5, Printf, Random, Statistics, Zygote
+      OrdinaryDiffEq, Printf, Random, Statistics, Zygote
 
 function make_rc_batches(rng, n_batches, batch_size; dt_range)
     dt_min, dt_max = dt_range
@@ -232,8 +232,9 @@ exponential updates.
 Both models also fit the `[1, 3]` gaps, which are longer than anything seen in training.
 In this circuit the conductance depends only on the switch and not on the voltage ``v``, so
 it is the [`LTC`](@ref) equation with ``A = 1``, ``\tau = 4`` and zero weight on ``h``. Once
-LBFGS drives that weight to zero, `:linearized` is exact for any interval length, which is
-why `CfC` reaches `Float32` precision while `LTC` stops near the `Tsit5()` tolerances. When
+LBFGS drives that weight to zero, `:linearized` is exact for any interval length, so `CfC`
+reaches `Float32` precision. `LTC` solves the same equation numerically, so its error also
+depends on the solver tolerances. When
 the gate does depend on ``h``, freezing ``f`` over long intervals adds error, and `LTC`
 extrapolates better, at the cost of the ODE solve.
 
