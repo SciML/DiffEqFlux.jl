@@ -1,5 +1,6 @@
 using DiffEqFlux, Lux, ComponentArrays, Zygote, OrdinaryDiffEq, Optimization,
     OptimizationOptimisers, Random, Test
+import Enzyme
 using Optimisers: Adam
 using OrdinaryDiffEqSDIRK: KenCarp4
 using OrdinaryDiffEqRosenbrock: Rodas5
@@ -31,8 +32,9 @@ using OrdinaryDiffEqFIRK: RadauIIA5
         end
     end
 
-    @testset "Solver: $(nameof(typeof(solver)))" for solver in (
-            KenCarp4(), Rodas5(), RadauIIA5(),
+    enzyme_ad = Optimization.AutoEnzyme(; mode = Enzyme.set_runtime_activity(Enzyme.Reverse))
+    @testset "Solver: $(nameof(typeof(solver)))" for (solver, adtype) in (
+            (KenCarp4(), enzyme_ad), (Rodas5(), Optimization.AutoZygote()), (RadauIIA5(), enzyme_ad),
         )
         neuralde = NeuralODE(model, tspan, solver; saveat = t, reltol = 1.0e-7, abstol = 1.0e-9)
         ps, st = Lux.setup(Xoshiro(0), neuralde)
@@ -40,7 +42,7 @@ using OrdinaryDiffEqFIRK: RadauIIA5
         lux_model = StatefulLuxLayer{true}(neuralde, ps, st)
         loss1 = loss_n_ode(lux_model, ps)
         optfunc = Optimization.OptimizationFunction(
-            (x, p) -> loss_n_ode(lux_model, x), Optimization.AutoZygote()
+            (x, p) -> loss_n_ode(lux_model, x), adtype
         )
         optprob = Optimization.OptimizationProblem(optfunc, ps)
         res = Optimization.solve(
