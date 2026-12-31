@@ -16,6 +16,8 @@ NeuralCDDE
 NeuralDAE
 NeuralODEMM
 ODERNN
+LTC
+CfC
 AugmentedNDELayer
 ```
 

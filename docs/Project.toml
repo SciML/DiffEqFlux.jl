@@ -75,3 +75,6 @@ SciMLSensitivity = "7.11"
 Statistics = "1, < 0.0.1"
 StochasticDiffEq = "6, 7"
 Zygote = "0.6.62, 0.7"
+
+[sources]
+DiffEqFlux = {path = ".."}
