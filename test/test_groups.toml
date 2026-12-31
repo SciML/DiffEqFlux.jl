@@ -9,17 +9,14 @@ arch = "x86"
 
 [BasicNeuralDE]
 versions = ["lts", "1"]
-runner = "ubuntu-24.04"
 timeout = 240
 
 [AdvancedNeuralDE]
 versions = ["lts", "1"]
-runner = "ubuntu-24.04"
 timeout = 360
 
 [CNF]
 versions = ["lts", "1"]
-runner = "ubuntu-24.04"
 timeout = 360
 
 [Newton]
