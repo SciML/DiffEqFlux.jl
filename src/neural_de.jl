@@ -689,7 +689,7 @@ function (odernn::ODERNN)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps,
             odernn.kwargs...,
             saveat = (), save_everystep = false, save_start = false, save_end = true
         )
-        CRC.@ignore_derivatives __check_odernn_solve(sol, prob.tspan)
+        CRC.@ignore_derivatives __check_interval_solve("ODERNN", sol, prob.tspan)
         return last(sol.u)
     end
 
@@ -712,12 +712,12 @@ function (odernn::ODERNN)((x, ts)::Tuple{<:AbstractArray, <:AbstractVector}, ps,
     end
 end
 
-function __check_odernn_solve(sol, tspan)
+function __check_interval_solve(layer, sol, tspan)
     if !SciMLBase.successful_retcode(sol) || isempty(sol.t) || last(sol.t) != last(tspan)
         reached = isempty(sol.t) ? "no saved point" : "t = $(last(sol.t))"
         throw(
             ErrorException(
-                "ODERNN: the solve on $tspan stopped at $reached with retcode " *
+                "$layer: the solve on $tspan stopped at $reached with retcode " *
                     "$(sol.retcode)."
             )
         )

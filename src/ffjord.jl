@@ -199,7 +199,8 @@ function __forward_ffjord(n::FFJORD, x::AbstractArray{T, N}, ps, st) where {T, N
 
     model = StatefulLuxLayer{fixed_state_type(n.model)}(n.model, nothing, st.model)
 
-    ffjord(u, p, t) = __ffjord(model, u, p, n.ad, regularize, monte_carlo)
+    ad = n.ad
+    ffjord(u, p, t) = __ffjord(model, u, p, ad, regularize, monte_carlo)
 
     _z = ChainRulesCore.@ignore_derivatives fill!(
         similar(x, S[1:(N - 2)]..., ifelse(regularize, 3, 1), S[N]), zero(T)
@@ -217,8 +218,8 @@ function __forward_ffjord(n::FFJORD, x::AbstractArray{T, N}, ps, st) where {T, N
     i₁ = L - ifelse(regularize, 2, 0)
     delta_logp = selectdim(pred, N - 1, i₁:i₁)
     if regularize
-        λ₁ = selectdim(pred, N, (L - 1):(L - 1))
-        λ₂ = selectdim(pred, N, L:L)
+        λ₁ = selectdim(pred, N - 1, (L - 1):(L - 1))
+        λ₂ = selectdim(pred, N - 1, L:L)
     else # For Type Stability
         λ₁ = λ₂ = delta_logp
     end

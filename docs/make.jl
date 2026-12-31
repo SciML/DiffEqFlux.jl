@@ -1,7 +1,14 @@
 using Documenter, DiffEqFlux
 
-cp("./docs/Manifest.toml", "./docs/src/assets/Manifest.toml"; force = true)
-cp("./docs/Project.toml", "./docs/src/assets/Project.toml"; force = true)
+# The downloadable project and manifest should work outside this repository, so they drop
+# the local DiffEqFlux source and are resolved against the registry.
+let assets = "./docs/src/assets"
+    project = read("./docs/Project.toml", String)
+    write(joinpath(assets, "Project.toml"), replace(project, r"\n\[sources\]\n[^\[]*"s => "\n"))
+    rm(joinpath(assets, "Manifest.toml"); force = true)
+    resolve = `$(Base.julia_cmd()) --startup-file=no --project=$assets -e "using Pkg; Pkg.resolve()"`
+    run(addenv(resolve, "JULIA_PKG_PRECOMPILE_AUTO" => "0"))
+end
 
 ENV["GKSwstype"] = "100"
 using Plots

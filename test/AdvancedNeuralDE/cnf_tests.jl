@@ -1,9 +1,14 @@
-using DiffEqFlux, Lux, Zygote, Distances, Distributions, DistributionsAD, Optimization,
+using DiffEqFlux, Lux, Zygote, Enzyme, Distances, Distributions, DistributionsAD, Optimization,
     LinearAlgebra, OrdinaryDiffEq, Random, Test, OptimizationOptimisers,
     Statistics, ComponentArrays
 using Optimisers: Adam
 
 Random.seed!(1999)
+
+# Outer reverse-mode Enzyme. Runtime activity is required (plain `AutoEnzyme()` throws
+# `EnzymeRuntimeActivityError`). The adjoint's inner VJP stays the layer's `ZygoteVJP` and
+# the Jacobian-trace method is unchanged.
+const EnzymeReverse = Optimization.AutoEnzyme(; mode = Enzyme.set_runtime_activity(Enzyme.Reverse))
 
 function callback(adtype)
     return function (p, l)
@@ -30,7 +35,7 @@ end
     @testset "ADType: $(adtype)" for adtype in (
             Optimization.AutoForwardDiff(),
             Optimization.AutoReverseDiff(), Optimization.AutoTracker(),
-            Optimization.AutoZygote(), Optimization.AutoFiniteDiff(),
+            Optimization.AutoZygote(), EnzymeReverse, Optimization.AutoFiniteDiff(),
         )
         @testset "regularize = $(regularize) & monte_carlo = $(monte_carlo)" for regularize in
                 (
@@ -73,7 +78,7 @@ end
         return -mean(logpx)
     end
 
-    adtype = Optimization.AutoZygote()
+    adtype = EnzymeReverse
 
     st_ = (; st..., regularize, monte_carlo)
     model = StatefulLuxLayer{true}(ffjord_mdl, nothing, st_)
@@ -108,7 +113,7 @@ end
         return -mean(logpx)
     end
 
-    adtype = Optimization.AutoZygote()
+    adtype = EnzymeReverse
     st_ = (; st..., regularize, monte_carlo)
     model = StatefulLuxLayer{true}(ffjord_mdl, nothing, st_)
 
@@ -144,7 +149,7 @@ end
         return -mean(logpx)
     end
 
-    adtype = Optimization.AutoZygote()
+    adtype = EnzymeReverse
     st_ = (; st..., regularize, monte_carlo)
     model = StatefulLuxLayer{true}(ffjord_mdl, nothing, st_)
 
@@ -180,7 +185,7 @@ end
         return -mean(logpx)
     end
 
-    adtype = Optimization.AutoZygote()
+    adtype = EnzymeReverse
     st_ = (; st..., regularize, monte_carlo)
     model = StatefulLuxLayer{true}(ffjord_mdl, nothing, st_)
 
@@ -218,7 +223,7 @@ end
         return -mean(logpx)
     end
 
-    adtype = Optimization.AutoZygote()
+    adtype = EnzymeReverse
     st_ = (; st..., regularize, monte_carlo)
     model = StatefulLuxLayer{true}(ffjord_mdl, nothing, st_)
 
@@ -233,4 +238,24 @@ end
 
     @test ps != res.u
     @test totalvariation(learned_pdf, actual_pdf) / size(test_data, 2) < 0.25
+end
+
+@testset "FFJORD regularizers per sample" begin
+    model = FFJORD(Dense(2 => 2), (0.0f0, 1.0f0), (2,), Tsit5())
+    ps, st = Lux.setup(Xoshiro(0), model)
+    # A constant drift gives unit-time energy 1² + 2² and a zero Jacobian for every probe.
+    p = ComponentArray(ps)
+    fill!(p.weight, 0)
+    p.bias .= Float32[1, 2]
+
+    @testset "batch=$b, monte_carlo=$mc, regularize=$reg" for b in (1, 7),
+            mc in (false, true), reg in (false, true)
+        x = reshape(Float32.(1:(2 * b)), 2, b)
+        (logpx, energy, jac), _ = model(x, p, (; st..., regularize = reg, monte_carlo = mc))
+        @test size(logpx) == (1, b)
+        @test size(energy) == size(jac) == size(logpx)
+        @test logpx ≈ -sum(abs2, x .+ [1, 2]; dims = 1) ./ 2 .- log(2π)
+        @test energy ≈ fill(reg ? 5.0f0 : 0.0f0, 1, b)
+        @test iszero(jac)
+    end
 end
