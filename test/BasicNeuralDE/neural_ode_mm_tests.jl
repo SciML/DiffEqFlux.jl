@@ -1,10 +1,12 @@
-using DiffEqFlux, Lux, ComponentArrays, Zygote, Random, Optimization, OptimizationOptimJL,
+using DiffEqFlux, Lux, ComponentArrays, Random, Optimization, OptimizationOptimJL,
     OrdinaryDiffEq, ADTypes, Test
 using Optim: BFGS
 using OrdinaryDiffEqRosenbrock: Rodas5
+import Enzyme
 
 @testset "Neural ODE Mass Matrix" begin
     rng = Xoshiro(0)
+    mode = Enzyme.set_runtime_activity(Enzyme.Reverse)
 
     #A desired MWE for now, not a test yet.
     function f(du, u, p, t)
@@ -32,12 +34,13 @@ using OrdinaryDiffEqRosenbrock: Rodas5
     p = ComponentArray{Float64}(p)
     ndae = NeuralODEMM(
         dudt2, (u, p, t) -> [u[1] + u[2] + u[3] - 1],
-        tspan, M, Rodas5(; autodiff = AutoFiniteDiff()); saveat = 0.1
+        tspan, M, Rodas5(; autodiff = AutoFiniteDiff()); saveat = 0.1,
+        sensealg = InterpolatingAdjoint(; autojacvec = EnzymeVJP(; mode))
     )
     ndae(u₀, p, st)
 
     function loss(p)
-        pred = first(ndae(u₀, p, st))
+        pred = Array(first(ndae(u₀, p, st)))
         return sum(abs2, Array(sol) .- pred)
     end
 
@@ -48,7 +51,7 @@ using OrdinaryDiffEqRosenbrock: Rodas5
 
     l1 = first(loss(p))
     optfunc = Optimization.OptimizationFunction(
-        (x, p) -> loss(x), Optimization.AutoZygote()
+        (x, p) -> loss(x), Optimization.AutoEnzyme(; mode)
     )
     optprob = Optimization.OptimizationProblem(optfunc, p)
     res = Optimization.solve(

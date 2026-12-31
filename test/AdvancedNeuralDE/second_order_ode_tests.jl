@@ -1,9 +1,11 @@
-using DiffEqFlux, Lux, ComponentArrays, Zygote, Random, Optimization,
+using DiffEqFlux, Lux, ComponentArrays, Random, Optimization,
     OptimizationOptimisers, OrdinaryDiffEq, Test
 using Optimisers: Adam
+import Enzyme
 
 @testset "Second Order Neural ODE" begin
     rng = Xoshiro(0)
+    mode = Enzyme.set_runtime_activity(Enzyme.Reverse)
 
     u0 = Float32[0.0; 2.0]
     du0 = Float32[0.0; 0.0]
@@ -16,15 +18,6 @@ using Optimisers: Adam
     ff(du, u, p, t) = first(model(u, p, st))
     prob = SecondOrderODEProblem{false}(ff, du0, u0, tspan, p)
 
-    function predict(p)
-        return Array(
-            solve(
-                prob, Tsit5(); p, saveat = t,
-                sensealg = InterpolatingAdjoint(; autojacvec = ZygoteVJP())
-            )
-        )
-    end
-
     correct_pos = Float32.(
         transpose(
             hcat(
@@ -32,84 +25,33 @@ using Optimisers: Adam
             )
         )
     )
-
-    function loss_n_ode(p)
-        pred = predict(p)
-        return sum(abs2, correct_pos .- pred[1:2, :])
-    end
-
-    l1 = loss_n_ode(p)
 
     function callback(p, l)
         @info "[SecondOrderODE] Loss: $l"
         return l < 0.01
     end
 
-    optfunc = Optimization.OptimizationFunction(
-        (x, p) -> loss_n_ode(x), Optimization.AutoZygote()
-    )
-    optprob = Optimization.OptimizationProblem(optfunc, p)
-    res = Optimization.solve(optprob, Adam(0.01f0); callback = callback, maxiters = 100)
-    l2 = loss_n_ode(res.u)
-    @test l2 < l1
-
-    function predict(p)
-        return Array(
-            solve(
-                prob, Tsit5(); p, saveat = t,
-                sensealg = QuadratureAdjoint(; autojacvec = ZygoteVJP())
-            )
+    @testset "$(nameof(typeof(sensealg)))" for sensealg in (
+            InterpolatingAdjoint(; autojacvec = EnzymeVJP(; mode)),
+            QuadratureAdjoint(; autojacvec = EnzymeVJP(; mode)),
+            BacksolveAdjoint(; autojacvec = EnzymeVJP(; mode)),
         )
-    end
+        function predict(p)
+            return Array(solve(prob, Tsit5(); p, saveat = t, sensealg))
+        end
 
-    correct_pos = Float32.(
-        transpose(
-            hcat(
-                collect(0:0.05:1)[2:end], collect(2:-0.05:1)[2:end]
-            )
+        function loss_n_ode(p)
+            pred = predict(p)
+            return sum(abs2, correct_pos .- pred[1:2, :])
+        end
+
+        l1 = loss_n_ode(p)
+        optfunc = Optimization.OptimizationFunction(
+            (x, p) -> loss_n_ode(x), Optimization.AutoEnzyme(; mode)
         )
-    )
-
-    function loss_n_ode(p)
-        pred = predict(p)
-        return sum(abs2, correct_pos .- pred[1:2, :])
+        optprob = Optimization.OptimizationProblem(optfunc, p)
+        res = Optimization.solve(optprob, Adam(0.01f0); callback = callback, maxiters = 100)
+        l2 = loss_n_ode(res.u)
+        @test l2 < l1
     end
-
-    optfunc = Optimization.OptimizationFunction(
-        (x, p) -> loss_n_ode(x), Optimization.AutoZygote()
-    )
-    optprob = Optimization.OptimizationProblem(optfunc, p)
-    res = Optimization.solve(optprob, Adam(0.01f0); callback = callback, maxiters = 100)
-    l2 = loss_n_ode(res.u)
-    @test l2 < l1
-
-    function predict(p)
-        return Array(
-            solve(
-                prob, Tsit5(); p, saveat = t,
-                sensealg = BacksolveAdjoint(; autojacvec = ZygoteVJP())
-            )
-        )
-    end
-
-    correct_pos = Float32.(
-        transpose(
-            hcat(
-                collect(0:0.05:1)[2:end], collect(2:-0.05:1)[2:end]
-            )
-        )
-    )
-
-    function loss_n_ode(p)
-        pred = predict(p)
-        return sum(abs2, correct_pos .- pred[1:2, :])
-    end
-
-    optfunc = Optimization.OptimizationFunction(
-        (x, p) -> loss_n_ode(x), Optimization.AutoZygote()
-    )
-    optprob = Optimization.OptimizationProblem(optfunc, p)
-    res = Optimization.solve(optprob, Adam(0.01f0); callback = callback, maxiters = 100)
-    l2 = loss_n_ode(res.u)
-    @test l2 < l1
 end

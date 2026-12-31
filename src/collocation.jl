@@ -333,8 +333,9 @@ function collocate_data(data, tpoints, kernel = TriangularKernel(), bandwidth = 
     Wd = similar(data, n, size(data, 1))
     WT1 = similar(data, n, 2)
     WT2 = similar(data, n, 3)
-    T2WT2 = similar(data, 3, 3)
-    T1WT1 = similar(data, 2, 2)
+    gram_type = promote_type(eltype(tpoints), eltype(data))
+    T2WT2 = similar(data, gram_type, 3, 3)
+    T1WT1 = similar(data, gram_type, 2, 2)
     x = map(tpoints) do _t
         T1 = construct_t1(_t, tpoints)
         T2 = construct_t2(_t, tpoints)
@@ -346,7 +347,7 @@ function collocate_data(data, tpoints, kernel = TriangularKernel(), bandwidth = 
         mul!(T1WT1, T1', WT1)
         (det(T2WT2) ≈ 0.0 || det(T1WT1) ≈ 0.0) &&
             error("Collocation failed with bandwidth $bandwidth. Please choose a higher bandwidth")
-        (e2' * ((T2' * WT2) \ T2')) * Wd, (e1' * ((T1' * WT1) \ T1')) * Wd
+        e2' * (T2WT2 \ (T2' * Wd)), e1' * (T1WT1 \ (T1' * Wd))
     end
     estimated_derivative = mapreduce(xᵢ -> transpose(first(xᵢ)), hcat, x)
     estimated_solution = mapreduce(xᵢ -> transpose(last(xᵢ)), hcat, x)
