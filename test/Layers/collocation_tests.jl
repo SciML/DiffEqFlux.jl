@@ -61,4 +61,14 @@ using DiffEqFlux, OrdinaryDiffEq, Test
             @test_throws ErrorException collocate_data(data, t, kernel, 0.001)
         end
     end
+
+    @testset "Complex-valued matrix data" begin
+        t = collect(range(0.0, 1.0; length = 12))
+        slope = 2.0 + 3.0im
+        data = reshape((4.0 - 5.0im) .+ slope .* t, 1, :)
+        du, u = collocate_data(data, t)
+        @test du ≈ fill(conj(slope), 1, length(t))
+        @test u ≈ conj.(data)
+        @test_throws ErrorException collocate_data(data, t, TriangularKernel(), 0.01)
+    end
 end

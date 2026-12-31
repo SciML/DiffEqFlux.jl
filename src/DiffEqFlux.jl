@@ -49,12 +49,13 @@ fixed_state_type(::Layers.HamiltonianNN{False}) = false
 
 include("ffjord.jl")
 include("neural_de.jl")
+include("ltc.jl")
 
 include("collocation.jl")
 include("multiple_shooting.jl")
 
 export NeuralODE, NeuralDSDE, NeuralSDE, NeuralCDDE, NeuralDAE, AugmentedNDELayer,
-    NeuralODEMM, ODERNN
+    NeuralODEMM, ODERNN, LTC, CfC
 export FFJORD, FFJORDDistribution
 export DimMover
 
