@@ -239,3 +239,23 @@ end
     @test ps != res.u
     @test totalvariation(learned_pdf, actual_pdf) / size(test_data, 2) < 0.25
 end
+
+@testset "FFJORD regularizers per sample" begin
+    model = FFJORD(Dense(2 => 2), (0.0f0, 1.0f0), (2,), Tsit5())
+    ps, st = Lux.setup(Xoshiro(0), model)
+    # A constant drift gives unit-time energy 1² + 2² and a zero Jacobian for every probe.
+    p = ComponentArray(ps)
+    fill!(p.weight, 0)
+    p.bias .= Float32[1, 2]
+
+    @testset "batch=$b, monte_carlo=$mc, regularize=$reg" for b in (1, 7),
+            mc in (false, true), reg in (false, true)
+        x = reshape(Float32.(1:(2 * b)), 2, b)
+        (logpx, energy, jac), _ = model(x, p, (; st..., regularize = reg, monte_carlo = mc))
+        @test size(logpx) == (1, b)
+        @test size(energy) == size(jac) == size(logpx)
+        @test logpx ≈ -sum(abs2, x .+ [1, 2]; dims = 1) ./ 2 .- log(2π)
+        @test energy ≈ fill(reg ? 5.0f0 : 0.0f0, 1, b)
+        @test iszero(jac)
+    end
+end
