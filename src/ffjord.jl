@@ -218,8 +218,8 @@ function __forward_ffjord(n::FFJORD, x::AbstractArray{T, N}, ps, st) where {T, N
     i₁ = L - ifelse(regularize, 2, 0)
     delta_logp = selectdim(pred, N - 1, i₁:i₁)
     if regularize
-        λ₁ = selectdim(pred, N, (L - 1):(L - 1))
-        λ₂ = selectdim(pred, N, L:L)
+        λ₁ = selectdim(pred, N - 1, (L - 1):(L - 1))
+        λ₂ = selectdim(pred, N - 1, L:L)
     else # For Type Stability
         λ₁ = λ₂ = delta_logp
     end
