@@ -134,8 +134,8 @@ end
 @inline __norm_batched(x) = sqrt.(sum(abs2, x; dims = 1:(ndims(x) - 1)))
 
 function __ffjord(
-        model::StatefulLuxLayer, u::AbstractArray{T, N}, p, ad = nothing,
-        regularize::Bool = false, monte_carlo::Bool = true
+        model::StatefulLuxLayer, u::AbstractArray{T, N}, p, ad,
+        regularize::Bool, monte_carlo::Bool
     ) where {T, N}
     L = size(u, N - 1)
     z = selectdim(u, N - 1, 1:(L - ifelse(regularize, 3, 1)))
